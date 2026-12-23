@@ -144,6 +144,11 @@ def import_glb(path, col):
         base = o.name.split('.')[0]
         if base not in out:
             out[base] = o
+    if 'Cosmonaut' in out:
+        for o in list(new):
+            if o.type == 'MESH' and o is not out['Cosmonaut']:
+                new.remove(o)
+                bpy.data.objects.remove(o, do_unlink=True)
     return out, new
 
 
@@ -197,6 +202,31 @@ def look_at(obj, target, roll=0.0):
         q = q @ Quaternion((0, 0, 1), roll)
     obj.rotation_mode = 'QUATERNION'
     obj.rotation_quaternion = q
+
+
+def pose_gagarin(rig, t, seated=0.0, visor=0.0, motion=1.0):
+    if rig is None or rig.type != 'ARMATURE':
+        return
+    for pb in rig.pose.bones:
+        pb.rotation_mode = 'XYZ'
+        pb.rotation_euler = (0.0, 0.0, 0.0)
+        pb.location = (0.0, 0.0, 0.0)
+        pb.scale = (1.0, 1.0, 1.0)
+    bones = rig.pose.bones
+    breath = math.sin(t * 1.45) * 0.007 * motion
+    bones['Spine'].scale = (1.0 + breath, 1.0, 1.0 + breath)
+    bones['Spine'].rotation_euler.x = -0.10 * seated
+    bones['Head'].rotation_euler = (0.025 * math.sin(t * 0.53) * motion,
+                                    0.020 * math.sin(t * 0.37 + 0.8) * motion,
+                                    0.060 * math.sin(t * 0.41) * motion)
+    visor_open = clamp(-visor / 1.65)
+    visor_rest = rig.data.bones['Visor'].matrix_local.to_3x3()
+    bones['Visor'].location = visor_rest.inverted() @ Vector((0.0, 0.28 * visor_open, 0.08 * visor_open))
+    for side in ('L', 'R'):
+        bones['Thigh.' + side].rotation_euler.x = -1.28 * seated
+        bones['Shin.' + side].rotation_euler.x = 1.28 * seated
+        bones['Foot.' + side].rotation_euler.x = 0.10 * seated
+        bones['Forearm.' + side].rotation_euler.x = -0.10 * seated + 0.018 * math.sin(t * 0.7) * motion
 
 
 # ------------------------------------------------------------------ worlds
@@ -725,7 +755,7 @@ pad_flames_b = []
 for bx, by in ((2.775, 0), (0, 2.775), (-2.775, 0), (0, -2.775)):
     f = make_flame('PadFlameB', SETS['pad'], FL_PAD)
     f.parent = pad_root
-    f.location = (bx, by, 0.35)
+    f.location = (bx, by, 0.02)
     pad_flames_b.append(f)
 
 # pad pools
@@ -738,6 +768,7 @@ PAD_GLOW = glow_sprite('PadGlow', SETS['pad'], os.path.join(FTEX, 'sun_glow.png'
 
 # pad gagarin pose
 pad_gag_obj = PAD_GAG['Cosmonaut']
+pad_gag_rig = PAD_GAG.get('GagarinRig')
 pad_gag_root.location = A(-29.0, -15.7, 48.0)
 pad_gag_root.rotation_euler = (0, 0, 0.10)
 pad_gag_root.hide_render = True
@@ -763,10 +794,10 @@ def pad_flames_visible(main=0.0, core=0.0, boost=0.0, flick=0.0):
     pad_flame.hide_render = main <= 0.01
     pad_flame.scale = (3.4 * (0.65 + 0.35 * main) * f, 3.4 * (0.65 + 0.35 * main) * f,
                        16.0 * main * f)
-    pad_flame.location = (0, 0, 1.4)
+    pad_flame.location = (0, 0, 0.02)
     pad_flame_core.hide_render = core <= 0.01
     pad_flame_core.scale = (1.9 * f, 1.9 * f, 8.0 * core * f)
-    pad_flame_core.location = (0, 0, 1.1)
+    pad_flame_core.location = (0, 0, 0.02)
     for i, ff in enumerate(pad_flames_b):
         ff.hide_render = boost <= 0.01
         ff.scale = (1.55 * f, 1.55 * f, 11.5 * boost * f)
@@ -876,11 +907,11 @@ sp_flames_b = []
 for bx, by in ((2.775, 0), (0, 2.775), (-2.775, 0), (0, -2.775)):
     f = make_flame('SpFlameB', SETS['space'], FL_SP)
     f.parent = space_root
-    f.location = (bx, by, 0.35)
+    f.location = (bx, by, 0.02)
     sp_flames_b.append(f)
 sp_flame_e = make_flame('SpFlameE', SETS['space'], FL_SP_CORE)
 sp_flame_e.parent = space_root
-sp_flame_e.location = (0, 0, 28.6)
+sp_flame_e.location = (0, 0, 28.55)
 
 # re-entry plasma / retro FX objects live in the space collection at world level
 FL_RETRO = mat_flame('FlameRetro', 4.5)
@@ -893,13 +924,13 @@ _pnt.nodes.clear()
 _po = _pnt.nodes.new('ShaderNodeOutputMaterial')
 _pem = _pnt.nodes.new('ShaderNodeEmission')
 _pem.inputs['Color'].default_value = (1.0, 0.34, 0.05, 1)
-_pem.inputs['Strength'].default_value = 2.0
+_pem.inputs['Strength'].default_value = 7.0
 _ptr = _pnt.nodes.new('ShaderNodeBsdfTransparent')
 _pm1 = _pnt.nodes.new('ShaderNodeLayerWeight'); _pm1.inputs['Blend'].default_value = 0.35
 _pr = _pnt.nodes.new('ShaderNodeValToRGB')
-_pr.color_ramp.elements[0].position = 0.0; _pr.color_ramp.elements[0].color = (0.005, 0.005, 0.005, 1)
-_pr.color_ramp.elements[1].position = 1.0; _pr.color_ramp.elements[1].color = (0.32, 0.32, 0.32, 1)
-_e = _pr.color_ramp.elements.new(0.55); _e.color = (0.055, 0.055, 0.055, 1)
+_pr.color_ramp.elements[0].position = 0.0; _pr.color_ramp.elements[0].color = (0.020, 0.020, 0.020, 1)
+_pr.color_ramp.elements[1].position = 1.0; _pr.color_ramp.elements[1].color = (0.56, 0.56, 0.56, 1)
+_e = _pr.color_ramp.elements.new(0.55); _e.color = (0.16, 0.16, 0.16, 1)
 _pnt.links.new(_pm1.outputs['Fresnel'], _pr.inputs['Fac'])
 _pmx = _pnt.nodes.new('ShaderNodeMixShader')
 _pnt.links.new(_pr.outputs['Color'], _pmx.inputs['Fac'])
@@ -925,13 +956,13 @@ plasma_shell2.visible_shadow = False
 plasma_shell2.hide_render = True
 
 POOL_PLASMA = PuffPool('PlasmaTrail', SETS['space'], os.path.join(FTEX, 'smoke_wisp.png'), 36,
-                       tint=(1.0, 0.55, 0.25), strength=2.2)
+                       tint=(1.0, 0.72, 0.32), strength=3.2)
 POOL_ICE = PuffPool('VentPuff', SETS['space'], os.path.join(FTEX, 'smoke_wisp.png'), 10,
                     tint=(0.85, 0.93, 1.0), strength=0.9)
 SP_SUNSPR = glow_sprite('SpaceSunGlow', SETS['space'], os.path.join(FTEX, 'sun_glow.png'),
                         tint=(1.0, 0.9, 0.72), strength=7.0)
 REENTRY_GLOW = glow_sprite('ReentryGlow', SETS['space'], os.path.join(FTEX, 'sun_glow.png'),
-                           tint=(1.0, 0.46, 0.12), strength=4.2)
+                           tint=(1.0, 0.58, 0.20), strength=6.5)
 
 
 def sp_init_parts():
@@ -1029,9 +1060,9 @@ def pose_stack(te):
     sp_flame.hide_render = not core_on
     sp_flame_core.hide_render = not core_on
     sp_flame.scale = (3.6 * fl, 3.6 * fl, 24.0 * fl)
-    sp_flame.location = (0, 0, 1.5)
+    sp_flame.location = (0, 0, 0.02)
     sp_flame_core.scale = (1.9 * fl, 1.9 * fl, 9.0 * fl)
-    sp_flame_core.location = (0, 0, 1.1)
+    sp_flame_core.location = (0, 0, 0.02)
     for ff in sp_flames_b:
         ff.hide_render = not bo_on
         ff.scale = (1.6 * fl, 1.6 * fl, 11.5 * fl)
@@ -1319,6 +1350,8 @@ _seat_show(False)
 # Yuri interior copy: clear the visor & open the helmet's front so the face shows
 INT_GAG, _int_gag_objs = import_glb(os.path.join(ASSETS, 'gagarin.glb'), SETS['interior'])
 yuri = INT_GAG['Cosmonaut']
+int_gag_rig = INT_GAG.get('GagarinRig')
+yuri_root = int_gag_rig or yuri
 for m in yuri.data.materials:
     mn = m.name or ''
     b = m.node_tree.nodes.get('Principled BSDF')
@@ -1329,7 +1362,7 @@ for m in yuri.data.materials:
         b.inputs['Roughness'].default_value = 0.52
         try:
             b.inputs['Emission Color'].default_value = (0.42, 0.25, 0.16, 1)
-            b.inputs['Emission Strength'].default_value = 0.18
+            b.inputs['Emission Strength'].default_value = 0.06
         except Exception:
             pass
     elif 'Helmet_White' in mn:
@@ -1344,10 +1377,9 @@ for m in yuri.data.materials:
     elif 'Suit_Dark' in mn or 'Glove_Orange' in mn:
         b.inputs['Base Color'].default_value = (0.50, 0.070, 0.010, 1)
     elif 'Headset' in mn:
-        b.inputs['Base Color'].default_value = (0.60, 0.57, 0.50, 1)
+        b.inputs['Base Color'].default_value = (0.08, 0.075, 0.065, 1)
         b.inputs['Roughness'].default_value = 0.75
 mats_y = yuri.data.materials
-vis_slots = {i for i, m in enumerate(mats_y) if 'Visor' in (m.name or '')}
 white_slots = {i for i, m in enumerate(mats_y) if 'Helmet_White' in (m.name or '')}
 bm = bmesh.new()
 bm.from_mesh(yuri.data)
@@ -1366,36 +1398,15 @@ _kh = (_hx1 - _hx0) / (2 * 0.156)
 _hcy = _hy1 - 0.166 * _kh
 _hcz = _hz1 - 0.172 * _kh
 _vcz = _hcz - 0.010 * _kh
-_vrx = 0.104 * _kh * 1.14
-_vrz = 0.107 * _kh * 1.14
-# bring the face forward inside the helmet so it fills the visor opening
-skin_slots = {i for i, m in enumerate(yuri.data.materials) if 'Skin' in (m.name or '')}
-skin_verts = set()
-for f in bm.faces:
-    if f.material_index in skin_slots:
-        for v in f.verts:
-            if v.co.z > 1.25:
-                skin_verts.add(v)
-for v in skin_verts:
-    v.co.y -= 0.030
-# soft white flight cap over the crown and sides/back of the head
-cap_mat = mat_simple('Film_FlightCap', (0.70, 0.69, 0.64), 0.86, 0.0)
-yuri.data.materials.append(cap_mat)
-cap_idx = len(yuri.data.materials) - 1
+_vrx = 0.118 * _kh
+_vrz = 0.102 * _kh
 bm.faces.ensure_lookup_table()
-for f in bm.faces:
-    if f.material_index in skin_slots:
-        c = f.calc_center_median()
-        _face_oval = (((c.x - _hcx) / 0.061) ** 2 + ((c.z - 1.362) / 0.071) ** 2) < 1.0 and c.y < -0.035
-        if c.z > 1.27 and not _face_oval:
-            f.material_index = cap_idx
 kill = []
 for f in bm.faces:
     c = f.calc_center_median()
-    if f.material_index in vis_slots:
-        kill.append(f)
-    elif f.material_index in white_slots:
-        if c.y < _hcy - 0.02 and (((c.x - _hcx) / _vrx) ** 2 + ((c.z - _vcz) / _vrz) ** 2) < 1.0:
+    if f.material_index in white_slots:
+        opening = (abs((c.x - _hcx) / _vrx) ** 3.2 + abs((c.z - _vcz) / _vrz) ** 3.2) < 1.0
+        if c.y < _hcy - 0.02 and opening:
             kill.append(f)
 bmesh.ops.delete(bm, geom=kill, context='FACES')
 bm.to_mesh(yuri.data); bm.free()
@@ -1408,7 +1419,7 @@ yuri.data.materials.append(M_BEZEL); _bez_idx = len(yuri.data.materials) - 1
 yuri.data.materials.append(M_LINER); _lin_idx = len(yuri.data.materials) - 1
 _HAs, _HBs, _HCZs = 0.156 * _kh, 0.166 * _kh, 0.172 * _kh
 _VCz = _hcz - 0.010 * _kh
-_RVX, _RVZ = 0.104 * _kh, 0.107 * _kh
+_RVX, _RVZ = 0.118 * _kh, 0.102 * _kh
 
 
 def _add_visor_ring(rings, mat_idx, seg=64):
@@ -1418,8 +1429,10 @@ def _add_visor_ring(rings, mat_idx, seg=64):
         row = []
         for i in range(seg):
             a = 2 * math.pi * i / seg
-            x = _hcx + _RVX * sc * math.cos(a)
-            dz = _RVZ * sc * math.sin(a)
+            c, s = math.cos(a), math.sin(a)
+            power = 2.0 / 3.2
+            x = _hcx + _RVX * sc * math.copysign(abs(c) ** power, c)
+            dz = _RVZ * sc * math.copysign(abs(s) ** power, s)
             q = max(0.02, 1.0 - ((x - _hcx) / _HAs) ** 2 - (dz / _HCZs) ** 2)
             y = _hcy - _HBs * math.sqrt(q) - off * _kh
             row.append(bmq.verts.new((x, y, _VCz + dz)))
@@ -1434,47 +1447,11 @@ def _add_visor_ring(rings, mat_idx, seg=64):
     yuri.data.update()
 
 
-# grey outer bezel over the shell cut edge
-_add_visor_ring([(1.00, 0.006), (1.035, 0.016), (1.10, 0.018), (1.18, 0.014), (1.26, 0.001)],
+# slim grey bezel and padded inner lip around the curved sliding visor
+_add_visor_ring([(1.00, 0.004), (1.025, 0.008), (1.065, 0.009), (1.10, 0.006), (1.13, 0.001)],
                 _bez_idx)
-# white padded liner just inside the bezel, framing the face like the reference photo
-_add_visor_ring([(0.83, 0.004), (0.87, 0.012), (0.95, 0.014), (1.01, 0.011), (1.04, 0.006)],
+_add_visor_ring([(0.96, 0.003), (0.985, 0.006), (1.015, 0.007), (1.04, 0.004)],
                 _lin_idx)
-
-# subtle eyes/brows for the interior copy (the GLB face mesh has blank irises)
-M_EYE_IRIS = mat_simple('Film_EyeIris', (0.045, 0.040, 0.032), 0.15, 0.0)
-M_EYE_PUPIL = mat_simple('Film_EyePupil', (0.003, 0.003, 0.003), 0.20, 0.0)
-M_BROW = mat_simple('Film_Brow', (0.24, 0.155, 0.090), 0.82, 0.0)
-
-
-def _eye_part(name, mat, loc, scale, quat=None):
-    o = prim(bpy.ops.mesh.primitive_uv_sphere_add, SETS['interior'], segments=20, ring_count=12,
-             radius=1.0)
-    o.name = name
-    for p in o.data.polygons:
-        p.use_smooth = True
-    o.data.materials.append(mat)
-    o.parent = yuri
-    o.location = loc
-    if quat is not None:
-        o.rotation_mode = 'QUATERNION'
-        o.rotation_quaternion = quat
-    o.scale = scale
-    return o
-
-
-for _sx in (-1, 1):
-    _ex, _ey, _ez = _sx * 0.0312, -0.1008, 1.3690
-    _dir = Vector((_sx * 0.07, -0.997, 0.0)).normalized()
-    _q = _dir.to_track_quat('Y', 'Z')
-    _eye_part(f'EyeIris{_sx}', M_EYE_IRIS, Vector((_ex, _ey, _ez)) + _dir * 0.0002,
-              (0.0043, 0.0009, 0.0043), _q)
-    _eye_part(f'EyePupil{_sx}', M_EYE_PUPIL, Vector((_ex, _ey, _ez)) + _dir * 0.0006,
-              (0.0019, 0.0007, 0.0019), _q)
-    _brow = _eye_part(f'Brow{_sx}', M_BROW, (_sx * 0.032, -0.1040, 1.3885),
-                      (0.0138, 0.0020, 0.0024))
-    _brow.rotation_euler = (0.0, _sx * 0.12, _sx * 0.06)
-
 
 # lights & background
 sun_int = make_sun('SunInt', SETS['interior'])
@@ -1697,26 +1674,30 @@ aim_sun_bl(sun_land, (-0.52, -0.42, 0.62))
 world_land = make_world_sky('WorldLand', (0.045, 0.14, 0.46), (0.56, 0.72, 0.90), 1.0)
 
 # --- canopies --------------------------------------------------------------
-def make_canopy(name, radius, line_len, tex_file, col=LCOL, gores=16, line_r=0.010,
-                seg=56, rings=10):
+def make_canopy(name, radius, line_len, tex_file, col=LCOL, gores=16, line_r=0.007,
+                seg=64, rings=12):
     cap_ang = math.pi * 0.40
     ro = radius * math.cos(cap_ang)
     apex = radius * (1 - math.cos(cap_ang))
+    seg = int(math.ceil(seg / gores) * gores)
     root = new_empty(name + '_root', col)
+
+    def fabric_point(f, a):
+        p = cap_ang * f
+        rr = radius * math.sin(p)
+        zz = line_len + radius * math.cos(p) - ro
+        sc = 1 + 0.020 * math.cos(a * gores) * f * f + 0.010 * math.cos(a * gores * 0.5) * f
+        sd = 0.035 * radius * math.cos(a * gores) * f * f
+        return Vector((rr * sc * math.cos(a), rr * sc * math.sin(a), zz + sd))
+
     verts, faces, uvs = [], [], []
-    # top pole
     verts.append((0, 0, line_len + apex)); uvs.append((0.0, 1.0))
     for ir in range(1, rings + 1):
-        p = cap_ang * ir / rings
-        rr = radius * math.sin(p)
-        zz = line_len + (radius * math.cos(p) - ro)   # rim at line_len
         f = ir / rings
         for ia in range(seg):
             a = 2 * math.pi * ia / seg
-            sc = 1 + 0.020 * math.cos(a * gores) * f * f + 0.010 * math.cos(a * gores * 0.5) * f
-            sd = 0.035 * radius * math.cos(a * gores) * f * f
-            verts.append((rr * sc * math.cos(a), rr * sc * math.sin(a), zz + sd))
-            uvs.append((ia / seg, 1 - f))
+            verts.append(tuple(fabric_point(f, a)))
+            uvs.append((ia / seg * gores / 16.0, 1 - f))
     for ia in range(seg):
         faces.append((0, 1 + ia, 1 + (ia + 1) % seg))
     for ir in range(1, rings):
@@ -1725,41 +1706,42 @@ def make_canopy(name, radius, line_len, tex_file, col=LCOL, gores=16, line_r=0.0
             ia2 = (ia + 1) % seg
             faces.append((a0 + ia, a1 + ia, a1 + ia2, a0 + ia2))
     mat = mat_image(name + '_mat', tex_file, rough=0.92, alpha=False, emission=0.05)
-    # two-sided look: turn off backface culling
     mat.use_backface_culling = False
     dome = new_mesh(name + '_dome', verts, faces, col, mat, uvs=uvs, smooth=True)
     dome.parent = root
     dome.visible_shadow = False
-    # suspension lines as a bevelled curve
+
     cu = bpy.data.curves.new(name + '_lines', 'CURVE')
     cu.dimensions = '3D'
     cu.bevel_depth = line_r
     cu.bevel_resolution = 1
-    rim_r = radius * math.sin(cap_ang) * 0.99
     for ia in range(gores):
         a = 2 * math.pi * ia / gores
+        rim = fabric_point(1.0, a)
         sp = cu.splines.new('POLY')
         sp.points.add(1)
-        sp.points[0].co = (rim_r * math.cos(a), rim_r * math.sin(a), line_len, 1.0)
-        sp.points[1].co = (0.18 * math.cos(a), 0.18 * math.sin(a), 0.0, 1.0)
+        sp.points[0].co = (*rim, 1.0)
+        sp.points[1].co = (0.10 * math.cos(a), 0.10 * math.sin(a), 0.0, 1.0)
     lines = bpy.data.objects.new(name + '_linesObj', cu)
     col.objects.link(lines)
     cu.materials.append(M_CHUTE_LINE)
     lines.parent = root
     lines.visible_shadow = False
     return {'root': root, 'dome': dome, 'lines': lines, 'radius': radius,
-            'line_len': line_len, 'ro': ro, 'apex': apex}
+            'line_len': line_len, 'ro': ro, 'apex': apex,
+            'base_vertices': [v.co.copy() for v in dome.data.vertices], 'draped': False}
 
 
 print('  canopies...')
-LAND_MAIN = make_canopy('LandMainChute', 4.2, 3.9, os.path.join(FTEX, 'chute_orange.png'), line_r=0.010)
+LAND_MAIN = make_canopy('LandMainChute', 4.2, 3.9, os.path.join(FTEX, 'chute_orange.png'), line_r=0.0065)
 LAND_RES = make_canopy('LandResChute', 2.8, 8.4, os.path.join(FTEX, 'chute_orange.png'), gores=14,
-                       line_r=0.008)
+                       line_r=0.005)
 LAND_SA = make_canopy('LandSAChute', 8.2, 9.2, os.path.join(FTEX, 'chute_white.png'),
-                      line_r=0.013, seg=64)
+                      line_r=0.009, seg=64)
 
 # --- Gagarin (landing copy) ------------------------------------------------
 LAND_GAG, _land_gag_objs = import_glb(os.path.join(ASSETS, 'gagarin.glb'), LCOL)
+land_gag_rig = LAND_GAG.get('GagarinRig')
 land_gag_root = new_empty('LandGagRoot', LCOL)
 parent_top(land_gag_root, _land_gag_objs)
 
@@ -1811,7 +1793,7 @@ for nm, loc, s in (('SeatBack', (0, 0.25, 0.55), (0.5, 0.1, 0.8)),
     ob.scale = s; ob.name = nm; ob.data.materials.append(M_DARK)
     ob.parent = seat_root
 seat_drogue = make_canopy('LandSeatDrogue', 1.15, 1.9, os.path.join(FTEX, 'chute_white.png'),
-                          gores=10, line_r=0.008, seg=32, rings=6)
+                          gores=10, line_r=0.0045, seg=40, rings=8)
 seat_drogue['root'].parent = seat_root
 
 # landing puffs
@@ -1867,6 +1849,9 @@ def pose_landing(tl, cam_):
     land_gag_root.rotation_mode = 'XYZ'
     land_gag_root.rotation_euler = (math.sin(tl * 1.2) * sw * 0.6, math.sin(tl * 1.02 + 1.2) * sw,
                                     -math.pi / 2)
+    seated = 1.0 - sstep(-30.0, -27.0, tl)
+    visor_angle = -1.65 * sstep(1.5, 4.0, tl)
+    pose_gagarin(land_gag_rig, tl, seated=seated, visor=visor_angle, motion=0.55 + 0.45 * air)
     land_gag_root.hide_render = False
 
     # ---- Gagarin main canopy ----
@@ -1880,9 +1865,32 @@ def pose_landing(tl, cam_):
                                lean[1] * (1 - c) + swing[1] * (1 - c) + 0.07 * c * c,
                                yaw_c * c)
         root.scale = (scale * (1 + 0.05 * c), scale * (1 + 0.05 * c), scale)
-        sz = 1 - 0.84 * c
-        dome_obj.scale = ((0.90 + 0.16 * c) * (1 + 0.05 * c), (0.90 - 0.08 * c) * (1 + 0.05 * c), sz)
-        dome_obj.location.z = c * (0.05 - ll * sz)
+        dome_obj.scale = (1.0, 1.0, 1.0)
+        dome_obj.location.z = 0.05 * c
+        if c > 0.002:
+            seed = len(root.name) * 0.37
+            rmax = grp['radius'] * math.sin(math.pi * 0.40)
+            for v, base in zip(dome_obj.data.vertices, grp['base_vertices']):
+                r = math.hypot(base.x, base.y)
+                a = math.atan2(base.y, base.x)
+                f = r / rmax
+                wr = 1 + c * f * (0.075 * math.sin(a * 5 + seed) +
+                                  0.045 * math.sin(a * 9 + seed * 2.1) +
+                                  0.030 * math.sin(a * 13 + seed * 0.7))
+                mound = 0.42 * max(0.0, 1 - f * 0.95) ** 1.6
+                flat_z = (base.z - ll) * 0.10 + mound
+                flat_z += (0.09 * math.sin(a * 4 + r * 1.8 + seed) +
+                           0.05 * math.sin(base.x * 1.3 + seed) * math.cos(base.y * 1.2 - seed)) * f
+                v.co.x = base.x * wr * (1 + 0.04 * c)
+                v.co.y = base.y * wr * (1 - 0.07 * c)
+                v.co.z = lerp(base.z, max(0.008, flat_z), c)
+            dome_obj.data.update()
+            grp['draped'] = True
+        elif grp['draped']:
+            for v, base in zip(dome_obj.data.vertices, grp['base_vertices']):
+                v.co = base
+            dome_obj.data.update()
+            grp['draped'] = False
         lines.hide_render = c > 0.06
 
     gc = sstep(0.0, 1.4, tl) if tl > 0 else 0.0
@@ -2015,6 +2023,7 @@ def shot_pad(which, ts, dur, cam_):
     elif which == 'gagarin':
         pad_rig(0.0, 0.0, 0.0, 0.0)
         pad_gag_root.hide_render = False
+        pose_gagarin(pad_gag_rig, ts, seated=0.0, visor=0.0, motion=0.65)
         ang = lerp(-0.43, -0.25, u)
         cx = -29.0 + math.sin(ang) * 4.1
         cz = 48.0 + math.cos(ang) * 4.1
@@ -2168,7 +2177,7 @@ def shot_space(which, ts, dur, cam_):
         flame = retro_flame
         flame.hide_render = False
         fl = 1 + 0.1 * math.sin(ts * 20)
-        flame.location = space_root.matrix_world @ Vector((0, 0, 31.8))
+        flame.location = space_root.matrix_world @ Vector((0, 0, 32.42))
         flame.rotation_mode = 'QUATERNION'
         flame.rotation_quaternion = space_root.rotation_euler.to_quaternion() @ Quaternion((1, 0, 0), 0.0)
         flame.scale = (1.05 * fl, 1.05 * fl, 5.4 * fl)
@@ -2178,7 +2187,9 @@ def shot_space(which, ts, dur, cam_):
         eval_puffs(POOL_ICE, [], ts, cam_)
     elif which == 'reentry':
         hide_except(('Vostok_SA',))
-        SPT['Vostok_SA'].hide_render = False
+        for nm, ob in SPT.items():
+            if nm.startswith('Vostok_SA'):
+                ob.hide_render = ts > 1.5
         space_root.rotation_euler = (0.25 + 0.15 * math.sin(ts * 0.6), 0.55 + 0.5 * sstep(0, 1, u), 0.12)
         place_earth(drop=70, x=40, y=30, spin=0.8 + ts * 0.22, tilt=0.30)
         bpy.context.view_layer.update()
@@ -2190,13 +2201,13 @@ def shot_space(which, ts, dur, cam_):
         pl = plasma_shell
         pl.hide_render = False
         pl.location = cp + lead * 0.55
-        sc = 0.40 + 0.04 * math.sin(ts * 17) * math.sin(ts * 9.3)
+        sc = 0.66 + 0.05 * math.sin(ts * 17) * math.sin(ts * 9.3)
         pl.scale = (sc, sc, sc)
         pl2 = plasma_shell2
         pl2.hide_render = False
         pl2.location = cp + lead * 1.05
-        pl2.scale = (0.28 + 0.03 * math.sin(ts * 23), 0.28, 0.28 + 0.03 * math.cos(ts * 19))
-        place_sprite(REENTRY_GLOW, cam_, cp + lead * 1.15, 3.3 + 0.35 * math.sin(ts * 21), 0.78, ts * 0.8)
+        pl2.scale = (0.48 + 0.04 * math.sin(ts * 23), 0.48, 0.48 + 0.04 * math.cos(ts * 19))
+        place_sprite(REENTRY_GLOW, cam_, cp + lead * 0.40, 6.0 + 0.45 * math.sin(ts * 21), 0.96, ts * 0.8)
         rnd = random.Random(404)
         specs = []
         for i in range(30):
@@ -2204,7 +2215,7 @@ def shot_space(which, ts, dur, cam_):
             v = lead * -1.0 * 22.0 * rnd.uniform(0.6, 1.2) + Vector((rnd.uniform(-3, 3), rnd.uniform(-3, 3), rnd.uniform(-2, 2)))
             specs.append(dict(pos=cp + lead * 1.4, vel=v, t0=tb, life=1.2 + rnd.uniform(0.4, 1.0),
                               s0=0.7, s1=rnd.uniform(2.8, 4.6), op=0.85, roll=rnd.uniform(0, 6.28),
-                              fade='in', drag=0.35, em=3.5))
+                              fade='in', drag=0.35, em=5.0))
         eval_puffs(POOL_PLASMA, specs, ts, cam_)
         eval_puffs(POOL_ICE, [], ts, cam_)
     elif which == 'sunrise':
@@ -2240,9 +2251,10 @@ def reset_interior():
     EARTH_WIN['root'].rotation_mode = 'XYZ'
     EARTH_WIN['root'].rotation_euler = (0.30, 0.0, 2.2)
     EARTH_WIN['clouds'].rotation_euler = (0, 0, 0)
-    yuri.location = (0, 0, 0)
-    yuri.rotation_mode = 'XYZ'
-    yuri.rotation_euler = (0, 0, 0)
+    yuri_root.location = (0, 0, 0)
+    yuri_root.rotation_mode = 'XYZ'
+    yuri_root.rotation_euler = (0, 0, 0)
+    pose_gagarin(int_gag_rig, 0.0, seated=1.0, visor=-1.65, motion=0.0)
     glass.hide_render = False
     _seat_show(False)
     fill_int.size = 1.4
@@ -2256,9 +2268,9 @@ def reset_interior():
 
 
 def place_yuri(head_x, head_y, yaw_deg, seat=True):
-    yuri.location = (head_x, head_y, 0.0)
-    yuri.rotation_mode = 'XYZ'
-    yuri.rotation_euler = (0, 0, math.radians(yaw_deg))
+    yuri_root.location = (head_x, head_y, 0.0)
+    yuri_root.rotation_mode = 'XYZ'
+    yuri_root.rotation_euler = (0, 0, math.radians(yaw_deg))
     _seat_show(seat)
     if seat:
         # seat shares Yuri's facing, set a little behind his back
@@ -2273,12 +2285,17 @@ def shot_interior(which, ts, dur, cam_):
     activate_sets('interior')
     scene.world = world_int
     reset_interior()
+    visor_angle = -1.65
+    if which == 'win_brace':
+        visor_angle = lerp(-1.65, 0.0, sstep(1.2, 3.0, ts))
+    pose_gagarin(int_gag_rig, ts + (0.0 if which == 'win_over' else 13.0),
+                 seated=1.0, visor=visor_angle, motion=1.0)
     u = clamp(ts / dur)
     P = Vector((PX, WALL_Y, PZ))
     if which == 'win_over':
         # over-the-shoulder: Yuri's helmet + orange shoulder right foreground,
         # porthole left-centre with sunlit Earth sliding past
-        place_yuri(0.42, 0.32, 220.0, seat=False)
+        place_yuri(0.42, 0.32, 220.0, seat=True)
         cp = vlerp(Vector((-0.58, -0.56, 1.64)), Vector((-0.48, -0.42, 1.58)), sstep(0, 1, u))
         cam_pose(cp, vlerp(Vector((0.82, 1.00, 1.50)), Vector((0.88, 1.00, 1.50)), sstep(0, 1, u)),
                  lens=25)
@@ -2315,7 +2332,7 @@ def shot_interior(which, ts, dur, cam_):
         rim_i.location = (0.75, 0.05, 1.55)
     elif which == 'win_porthole':
         # POV through the porthole: Earth limb + sunrise glow; helmet edge lower-left
-        place_yuri(-0.18, 0.60, 150.0)
+        place_yuri(-0.18, 0.60, 150.0, seat=True)
         cp = vlerp(Vector((0.49, -0.44, 1.57)), Vector((0.45, -0.26, 1.54)), sstep(0, 1, u))
         d = (P - cp).normalized()
         cam_pose(cp, cp + d * 8.0, lens=27)

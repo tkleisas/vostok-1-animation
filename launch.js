@@ -1654,7 +1654,7 @@ const boosterMat = flameMaterial(0, BOOSTER_LEN, 0.5, 1.7 / BOOSTER_LEN);
 const boosterFlames = [];
 for (const [bx, bz] of [[2.775, 0], [0, -2.775], [-2.775, 0], [0, 2.775]]) {
   const m = new THREE.Mesh(boosterGeo, boosterMat);
-  m.position.set(bx, 0.35, bz);
+  m.position.set(bx, 0.02, bz);
   /* each jet flares a few degrees outward, the way the strap-on plumes do */
   const ang = Math.atan2(bz, bx);
   const tip = new THREE.Vector3(-Math.sin(ang), 0, Math.cos(ang));
@@ -1673,7 +1673,7 @@ const verMat = flameMaterial(1, VER_LEN, 1.0, 0.55 / VER_LEN);
 const vernierFlames = [];
 for (const ang of [Math.PI / 4, 3 * Math.PI / 4, 5 * Math.PI / 4, 7 * Math.PI / 4]) {
   const m = new THREE.Mesh(verGeo, verMat);
-  m.position.set(Math.cos(ang) * 1.26, 0.5, Math.sin(ang) * 1.26);
+  m.position.set(Math.cos(ang) * 1.26, 0.72, Math.sin(ang) * 1.26);
   const tip = new THREE.Vector3(-Math.sin(ang), 0, Math.cos(ang));
   m.setRotationFromQuaternion(new THREE.Quaternion().setFromAxisAngle(tip, 0.55));
   m.renderOrder = 21;
@@ -1809,6 +1809,14 @@ const plasmaGlow = new THREE.Sprite(plasmaMat);
 plasmaGlow.renderOrder = 23;
 plasmaGlow.visible = false;
 scene.add(plasmaGlow);
+const plasmaCoreMat = new THREE.SpriteMaterial({
+  map: puffTex, transparent: true, depthWrite: false, depthTest: false,
+  blending: THREE.AdditiveBlending, color: new THREE.Color(1.0, 0.78, 0.38), opacity: 0,
+});
+const plasmaCore = new THREE.Sprite(plasmaCoreMat);
+plasmaCore.renderOrder = 24;
+plasmaCore.visible = false;
+scene.add(plasmaCore);
 const plasmaLight = new THREE.PointLight(0xff8840, 0, 300, 2);
 scene.add(plasmaLight);
 /* --- parachutes ------------------------------------------------------- *
@@ -1817,19 +1825,22 @@ scene.add(plasmaLight);
  * system was ORANGE; the main canopy opened almost immediately after
  * ejection and the reserve canopy also deployed a little later, so he
  * landed under two canopies. */
-function chuteTexture(orange) {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 64;
+function chuteTexture(orange, gores) {
+  const goreWidth = 32;
+  const c = document.createElement('canvas'); c.width = gores * goreWidth; c.height = 64;
   const g = c.getContext('2d');
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < gores; i++) {
     g.fillStyle = orange ? (i % 2 ? '#de5a18' : '#efe9dd') : (i % 2 ? '#e4e0d6' : '#f5f2eb');
-    g.fillRect(i * 32, 0, 32, 64);
+    g.fillRect(i * goreWidth, 0, goreWidth, 64);
   }
   g.strokeStyle = 'rgba(70,60,50,0.24)'; g.lineWidth = 1.6;
-  for (let i = 0; i <= 16; i++) { g.beginPath(); g.moveTo(i * 32, 0); g.lineTo(i * 32, 64); g.stroke(); }
+  for (let i = 0; i <= gores; i++) {
+    g.beginPath(); g.moveTo(i * goreWidth, 0); g.lineTo(i * goreWidth, 64); g.stroke();
+  }
   const sg = g.createLinearGradient(0, 0, 0, 64);
   sg.addColorStop(0, 'rgba(40,35,30,0.14)'); sg.addColorStop(0.5, 'rgba(255,255,255,0)');
   sg.addColorStop(1, 'rgba(40,35,30,0.20)');
-  g.fillStyle = sg; g.fillRect(0, 0, 512, 64);
+  g.fillStyle = sg; g.fillRect(0, 0, c.width, 64);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = THREE.RepeatWrapping;
@@ -1838,7 +1849,7 @@ function chuteTexture(orange) {
 function makeChute(radius, orange, linesN, lineLen) {
   const g = new THREE.Group();
   const capAng = Math.PI * 0.40;
-  const geo = new THREE.SphereGeometry(radius, 44, 14, 0, Math.PI * 2, 0, capAng);
+  const geo = new THREE.SphereGeometry(radius, linesN * 4, 16, 0, Math.PI * 2, 0, capAng);
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
@@ -1850,7 +1861,7 @@ function makeChute(radius, orange, linesN, lineLen) {
   }
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({
-    map: chuteTexture(orange), side: THREE.DoubleSide, roughness: 0.93, metalness: 0,
+    map: chuteTexture(orange, linesN), side: THREE.DoubleSide, roughness: 0.93, metalness: 0,
     transparent: true, envMapIntensity: 0.35,
   });
   const rimOffset = radius * Math.cos(capAng);
@@ -1864,8 +1875,10 @@ function makeChute(radius, orange, linesN, lineLen) {
   const linePts = [];
   for (let i = 0; i < linesN; i++) {
     const a = (i / linesN) * Math.PI * 2;
-    const rr = 0.22;
-    linePts.push(Math.cos(a) * rimR * 0.985, lineLen, Math.sin(a) * rimR * 0.985,
+    const sc = 1.030 - 0.020 * (i % 2);
+    const rimY = lineLen + radius * 0.035;
+    const rr = 0.12;
+    linePts.push(Math.cos(a) * rimR * sc, rimY, Math.sin(a) * rimR * sc,
                  Math.cos(a) * rr, 0, Math.sin(a) * rr);
   }
   const lineGeo = new THREE.BufferGeometry();
@@ -1947,10 +1960,16 @@ const gagShadow = contactShadow(1);
 capsuleShadow.visible = gagShadow.visible = false;
 /* the cosmonaut himself: Gagarin in his SK-1 suit (tools/build_cosmonaut.py) */
 let cosmonaut = null;
+const gagBones = {};
 new GLTFLoader().load('./assets/gagarin.glb', (g) => {
   cosmonaut = g.scene;
   cosmonaut.visible = false;
   cosmonaut.traverse((o) => {
+    if (o.isBone) {
+      gagBones[o.name] = o;
+      o.userData.restQuaternion = o.quaternion.clone();
+      o.userData.restPosition = o.position.clone();
+    }
     if (!o.isMesh) return;
     o.frustumCulled = false;
     o.castShadow = true;
@@ -1960,7 +1979,7 @@ new GLTFLoader().load('./assets/gagarin.glb', (g) => {
       if (m.isMeshStandardMaterial) m.envMapIntensity = 0.55;
       const mn = m.name || '';
       if (mn.indexOf('Visor') >= 0) {
-        m.transparent = true; m.opacity = 0.62; m.depthWrite = false;
+        m.transparent = true; m.opacity = 0.78; m.depthWrite = false;
         m.envMapIntensity = 1.5; m.roughness = 0.06;
       } else if (mn.indexOf('Mirror') >= 0) {
         m.envMapIntensity = 1.6;
@@ -1969,6 +1988,28 @@ new GLTFLoader().load('./assets/gagarin.glb', (g) => {
   });
   scene.add(cosmonaut);
 }, undefined, (err) => showErr('cosmonaut: ' + err));
+
+function poseCosmonautRig(t) {
+  const bone = (name) => gagBones[name] || gagBones[name.replace('.', '')];
+  const seated = 1 - sstep(T_SEAT_SEP, T_SEAT_SEP + 0.003, t);
+  for (const b of Object.values(gagBones)) {
+    b.quaternion.copy(b.userData.restQuaternion);
+    b.position.copy(b.userData.restPosition);
+  }
+  for (const side of ['L', 'R']) {
+    bone(`Thigh.${side}`)?.rotateX(-1.28 * seated);
+    bone(`Shin.${side}`)?.rotateX(1.28 * seated);
+    bone(`Foot.${side}`)?.rotateX(0.10 * seated);
+    bone(`Forearm.${side}`)?.rotateX(-0.10 * seated + Math.sin(NOW * 0.7) * 0.018);
+  }
+  bone('Spine')?.rotateX(-0.10 * seated);
+  const visorOpen = sstep(T_GAG_TOUCH + 0.002, T_GAG_TOUCH + 0.010, t);
+  bone('Visor')?.position.add(new THREE.Vector3(0, 0.08 * visorOpen, -0.28 * visorOpen));
+  bone('Head')?.rotateX(Math.sin(NOW * 0.53) * 0.025);
+  bone('Head')?.rotateZ(Math.sin(NOW * 0.41) * 0.060);
+  const breath = Math.sin(NOW * 1.45) * 0.007;
+  bone('Spine')?.scale.set(1 + breath, 1, 1 + breath);
+}
 
 /* ejection seat with its small stabilising drogue: Gagarin left the SA in
    the seat at ~7 km and the seat dropped away at ~4 km, leaving him under
@@ -2091,7 +2132,7 @@ function updatePlume(dt, thr, boThr, bleThr, wide, entry) {
   /* pick the active emitter: the base cluster while the core/boosters burn
      (the ring widens while the strap-ons are on), the Block-E nozzle at the
      bottom of the remaining stack during the third-stage burn */
-  let power = 0, offY = 0.6, emitR = 1.1, jet = 46, mode = 0;
+  let power = 0, offY = 0.02, emitR = 1.1, jet = 46, mode = 0;
   if (thr > 0.02) {
     power = thr;
     emitR = boThr > 0.02 ? 2.3 : 1.1;
@@ -2873,8 +2914,8 @@ function applyTimeline(t, dt) {
   const throttle = throttleAt(t);
   flame.visible = throttle > 0.02;
   flameCore.visible = flame.visible;
-  flame.position.set(0, 1.6, 0);
-  flameCore.position.set(0, 1.2, 0);
+  flame.position.set(0, 0.02, 0);
+  flameCore.position.set(0, 0.02, 0);
   glow.visible = throttle > 0.02;
   glow.position.set(0, 0.4, 0);
   glow.scale.setScalar(lerp(3, 6, throttle) * lerp(1, 0.8, sstep(T_BOOST_SEP, T_ORBIT, t)));
@@ -2980,7 +3021,7 @@ function applyTimeline(t, dt) {
                    (1 - sstep(T_RETRO_END + 0.001, T_RETRO_END + 0.005, t));
   retroFlame.visible = retroThr > 0.02;
   if (retroFlame.visible) {
-    retroFlame.position.copy(vehPos).addScaledVector(_landAxis, -2.3 * capScaleNow);
+    retroFlame.position.copy(vehPos).addScaledVector(_landAxis, -2.70 * capScaleNow);
     retroFlame.quaternion.copy(_qAtt);
     retroFlame.scale.setScalar(capScaleNow);
     retroMat.uniforms.uT.value = retroThr;
@@ -2990,16 +3031,23 @@ function applyTimeline(t, dt) {
   /* re-entry plasma: a flickering glow on the leading face, a light on the
      hardware, and a particle trail streaming backwards */
   const plasma = sstep(88, 62, altKm) * (1 - sstep(18, 8, altKm)) * attBlend;
-  plasmaGlow.visible = plasma > 0.01;
+  if (plasma > 0.72) {
+    for (const o of craftMeshes) o.visible = false;
+  }
+  plasmaGlow.visible = plasmaCore.visible = plasma > 0.01;
   if (plasmaGlow.visible) {
     const flick = 0.75 + 0.25 * Math.sin(NOW * 31) * Math.sin(NOW * 17.3);
-    plasmaGlow.position.copy(vehPos).addScaledVector(_landAxis, -2.0 * capScaleNow);
-    plasmaGlow.scale.setScalar((1.15 + 0.75 * flick) * capScaleNow);
-    plasmaMat.opacity = plasma * flick * 0.42;
+    plasmaGlow.position.copy(vehPos).addScaledVector(_landAxis, -1.9 * capScaleNow);
+    plasmaGlow.scale.setScalar((4.8 + 1.5 * flick) * capScaleNow);
+    plasmaMat.opacity = plasma * flick * 0.68;
+    plasmaCore.position.copy(vehPos).addScaledVector(_landAxis, -1.35 * capScaleNow);
+    plasmaCore.scale.setScalar((2.7 + 0.9 * flick) * capScaleNow);
+    plasmaCoreMat.opacity = plasma * (0.65 + 0.25 * flick);
     plasmaLight.position.copy(plasmaGlow.position);
-    plasmaLight.intensity = plasma * flick * 40 * capScaleNow;
+    plasmaLight.intensity = plasma * flick * 110 * capScaleNow;
   } else {
     plasmaLight.intensity = 0;
+    plasmaCoreMat.opacity = 0;
   }
   /* the capsule's white canopy: reefed open over a moment, swaying gently;
      after touchdown it collapses and lies as a heap of white cloth beside
@@ -3048,6 +3096,7 @@ function applyTimeline(t, dt) {
       _qc.setFromAxisAngle(_landFwdAxis.set(LAND_FD.x, 0, LAND_FD.z),
                            Math.sin(NOW * 1.12 + 1.3) * 0.085 * swA);
       cosmonaut.quaternion.copy(_qc).multiply(_qa).multiply(_qb);
+      poseCosmonautRig(t);
     }
   }
   /* his orange main canopy (PS-6415): lines converge on his harness; the

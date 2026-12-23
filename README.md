@@ -88,8 +88,8 @@ tumble and late separation.
   burn and stage drops), range to pad, orbit period/inclination/perigee and
   apogee, and sky darkness. Values between the published anchors are
   interpolations for display.
-- **Effects** — shader plumes with animated soft edges and mach diamonds,
-  per-nozzle booster/vernier jets, a particle sheath for turbulent flame,
+- **Effects** — nozzle-anchored shader plumes with animated soft edges and
+  mach diamonds, per-nozzle booster/vernier jets, a particle sheath for turbulent flame,
   staging flashes, re-entry plasma and trail, trench-deflected pad smoke with
   flickering flame light, LOX boil-off vapour before launch, and steppe dust.
   The four strap-ons pivot about their own centres and kick nose-outward into
@@ -129,15 +129,18 @@ suit measures 158 × 50 × 38 cm; Gagarin was 1.57 m):
 - bright orange Lavsan/nylon coverall with cloth folds and ribbed soft-joint
   bellows at the knees and elbows, thigh pockets, and a soft inflated
   silhouette;
-- rigid white helmet with a smoked double visor and visor frame, hinge
-  bosses, padded neck collar and rubber neck curtain, and the red hand-painted
-  **СССР** above the visor (added at the last moment before launch);
+- rigid white helmet with a curved, rounded-rectangle sliding visor, slim
+  bolted metal frame, hinge bosses, padded neck collar and rubber neck curtain,
+  and arched red **СССР** lettering above the visor;
+- UV-mapped skin with separate eye whites, brown irises, pupils and eyebrows,
+  a soft white flight cap, broadened cheeks and a subtle smile;
 - grey/white parachute harness with buckles, soft back pack and risers,
-  chest ventilator connector with coloured ports and twin hoses, pressure
+  circular chest ventilator with coloured ports and twin hoses, pressure
   gauge, forearm mirror, leather flying gloves with metal wrist bearings and
   orange gauntlet cuffs, and tall black leather boots with straps and buckles;
-- embedded fabric/leather normal maps, plus an ejection seat and drogue for
-  the first part of the descent.
+- embedded fabric/leather normal maps and facial textures, plus an articulated
+  rig for seated ejection poses, head movement and breathing, and an ejection
+  seat and drogue for the first part of the descent.
 
 ### The descent
 
@@ -148,10 +151,12 @@ parachute and next to it a black, charred ball”), collapses its canopy beside
 the capsule and rolls onto its side. Gagarin ejects at ~7 km in the seat,
 which falls away at ~4 km; his orange PS-6415 main canopy opens almost
 immediately and the reserve canopy also deploys lower down, so he lands under
-two canopies on the ploughed field beside a ravine, hut and the Volga. At
-touchdown both canopies deflate into wrinkled fabric heaps, the camera holds
-the SK-1 close-up during the final descent, and then frames Gagarin in the
-foreground with the charred SA behind him. Soft contact shadows ground both.
+two canopies on the ploughed field beside a ravine, hut and the Volga. Every
+suspension line shares its attachment point with the scalloped gore seam in
+the canopy mesh. At touchdown both canopies deflate into wrinkled fabric
+heaps, the camera holds the SK-1 close-up during the final descent, and then
+frames Gagarin in the foreground with the charred SA behind him. Soft contact
+shadows ground both.
 
 ### The 8K72K model
 
@@ -211,9 +216,9 @@ For the full 3024-frame render (12 fps, frame-doubled to 24 fps in the encode)
 across parallel Blender processes. `tools/encode_film.py` synthesises the
 score, draws the Cyrillic title cards with ffmpeg `drawtext`, and writes the
 final MP4. The film reuses `assets/vostok-1.glb`, `assets/baikonur-pad.glb`
-and `assets/gagarin.glb` (the interior copy of Yuri opens the visor, adds the
-soft white flight cap, subtle irises and a sculpted grey visor bezel with a
-white padded liner, following the SK-1 reference photographs), plus the
+and `assets/gagarin.glb` (the interior copy seats Yuri in the chair, slides
+the curved visor open and closed, and adds subtle head and breathing motion),
+plus the
 generated textures in `assets/textures/film/`. The cabin seen in the film is
 a closed 360° cylindrical shell with a round porthole cut-out, so no starfield
 leaks through the back wall.
@@ -261,9 +266,10 @@ blender --background --factory-startup --python tools/build_cosmonaut.py  # gaga
 `assets/vostok-1.glb`. `tools/build_pad.py` writes `assets/baikonur-pad.glb`
 with named hinge nodes (`Gantry_L/R`, `Tulip_0..3`, `Mast_L/R`) that
 `launch.js` animates. `tools/build_cosmonaut.py` writes `assets/gagarin.glb`
-(1.58 m, ~38k triangles, embedded normal maps). The old 4K paint atlas has
-been retired: the livery is geometry plus two small curved decals (star and
-hammer-and-sickle), so the markings stay flush and crisp at any distance.
+(1.58 m, ~46k triangles, embedded normal maps and facial textures). The old
+4K paint atlas has been retired: the livery is geometry plus two small curved
+decals (star and hammer-and-sickle), so the markings stay flush and crisp at
+any distance.
 
 ## Credits
 
@@ -271,7 +277,7 @@ hammer-and-sickle), so the markings stay flush and crisp at any distance.
 - NASA Blue Marble Earth imagery (public domain) — see
   `assets/textures/earth/SOURCES.md`.
 - [MPFB — MakeHuman Plugin for Blender](http://www.makehumancommunity.org/) —
-  cosmonaut base mesh.
+  cosmonaut base mesh, CC0 eye/eyebrow assets and facial colour maps.
 - Flight profile and spacecraft data:
   [RussianSpaceWeb — Vostok 1](https://www.russianspaceweb.com/vostok1.html),
   [launch](https://www.russianspaceweb.com/vostok1_launch.html),
