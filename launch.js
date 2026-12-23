@@ -17,7 +17,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/controls/OrbitControls.js';
 import { GLTFLoader } from './vendor/loaders/GLTFLoader.js';
-import { RoomEnvironment } from './vendor/environments/RoomEnvironment.js';
 
 const GLB = './assets/vostok-1.glb';
 const TEX = './assets/textures/earth/';
@@ -398,9 +397,9 @@ function gagPose(t, out) {
      at 10:42, down to zero at 10:53.  (The old code reused the capsule's
      whole-entry altitude curve, which left him at 150 km at ejection.) */
   const gagAlt = 7 * (1 - sstep(T_EJECT, T_GAG_TOUCH, t));
-  out.set(posA.x + fdA.x * along + side.x * 45 * s,
+  out.set(posA.x + fdA.x * along + side.x * 12 * s,
           -BLOCK_H + gagAlt,
-          posA.z + fdA.z * along + side.z * 45 * s);
+          posA.z + fdA.z * along + side.z * 12 * s);
   /* The seat kicks him clear of the 2.3 m sphere so he is visible beside
      the capsule just after ejection; this offset fades before touchdown,
      otherwise he would land still hovering 2.5 units up. */
@@ -419,15 +418,15 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'hi
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
+renderer.toneMappingExposure = 1.02;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x000000);
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.3;
 
 const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.5, 200000);
 camera.position.set(95, 22, 78);
@@ -439,10 +438,23 @@ controls.enabled = false;            // off while the auto rig drives
 controls.minDistance = 20;
 controls.maxDistance = 60000;
 
-const sun = new THREE.DirectionalLight(0xfff2dd, 3.1);
-sun.position.set(0.62, 0.55, 0.56);
+/* Launch-day sun: 12 April 1961, 11:07 local solar time at Baikonur
+   (45.92 N) puts the sun ~47 deg above the horizon in the south-south-east.
+   The azimuth here is chosen to rake across the pad from the camera's left
+   so the service trusses throw readable shadows onto the deck. */
+const SUNLIGHT_DIR = new THREE.Vector3(-0.42, 0.735, 0.53).normalize();
+const sun = new THREE.DirectionalLight(0xfff0d8, 3.2);
+sun.position.copy(SUNLIGHT_DIR).multiplyScalar(280);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -95; sun.shadow.camera.right = 95;
+sun.shadow.camera.top = 95; sun.shadow.camera.bottom = -95;
+sun.shadow.camera.near = 20; sun.shadow.camera.far = 620;
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.08;
 scene.add(sun);
-const hemi = new THREE.HemisphereLight(0x9fc4ff, 0x6b5a3c, 0.55);
+scene.add(sun.target);
+const hemi = new THREE.HemisphereLight(0xa8c8ff, 0x77654a, 0.42);
 scene.add(hemi);
 
 /* ==================================================================== *
@@ -451,48 +463,83 @@ scene.add(hemi);
 const SKY_R = 90000;
 const skyUni = {
   uDark:  { value: 0 },
-  uDay:   { value: new THREE.Color(0x2f6fc4) },
-  uHaze:  { value: new THREE.Color(0xbcd2e8) },
-  uSun:   { value: new THREE.Vector3(0.62, 0.55, 0.56).normalize() },
+  uZen:   { value: new THREE.Color(0.115, 0.285, 0.66) },
+  uHaze:  { value: new THREE.Color(0.70, 0.82, 0.94) },
+  uSun:   { value: SUNLIGHT_DIR.clone() },
 };
+const SKY_VERT = /* glsl */`
+  varying vec3 vDir;
+  void main() {
+    vDir = normalize( position );
+    gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+  }`;
+const SKY_FRAG = /* glsl */`
+  uniform float uDark;
+  uniform vec3  uZen, uHaze, uSun;
+  varying vec3 vDir;
+  void main() {
+    vec3 d = normalize( vDir );
+    float h = d.y;
+    vec3 sun = normalize( uSun );
+    float sd = max( dot( d, sun ), 0.0 );
+    // Rayleigh-style gradient: pale haze band at the horizon -> deep zenith blue
+    float up = clamp( h, 0.0, 1.0 );
+    vec3 col = mix( uHaze, uZen, pow( up, 0.42 ) );
+    // brighter, slightly warm haze packed close to the horizon
+    float band = exp( -abs( h ) * 16.0 );
+    col = mix( col, uHaze * 1.06, band * 0.55 );
+    // Mie forward-scatter glow around the sun, stronger low down
+    col += vec3( 1.0, 0.93, 0.82 ) * pow( sd, 5.0 ) * 0.11 * ( 0.35 + 0.65 * exp( - up * 2.2 ) );
+    col += vec3( 1.0, 0.95, 0.86 ) * pow( sd, 90.0 ) * 0.35;
+    // sun disc (half a degree) + tight halo
+    col += vec3( 1.0, 0.97, 0.90 ) * smoothstep( 0.99984, 0.99995, sd ) * 14.0;
+    col += vec3( 1.0, 0.92, 0.78 ) * pow( sd, 1400.0 ) * 2.2;
+    // below the horizon: fade to the same aerial haze the ground fog uses
+    float below = smoothstep( 0.0, -0.055, h );
+    col = mix( col, vec3( 0.66, 0.72, 0.78 ), below );
+    // day -> space
+    col *= ( 1.0 - uDark );
+    gl_FragColor = vec4( col, 1.0 );
+  }`;
 const sky = new THREE.Mesh(
   new THREE.SphereGeometry(SKY_R, 48, 32),
   new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
-    uniforms: skyUni,
-    vertexShader: /* glsl */`
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize( position );
-        gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-      }`,
-    fragmentShader: /* glsl */`
-      uniform float uDark;
-      uniform vec3  uDay, uHaze, uSun;
-      varying vec3 vDir;
-      void main() {
-        vec3 d = normalize( vDir );
-        float h = clamp( d.y, -1.0, 1.0 );
-        // day gradient: haze at the horizon -> deeper blue overhead
-        float k = pow( clamp( h, 0.0, 1.0 ), 0.55 );
-        vec3 col = mix( uHaze, uDay, k );
-        // below the horizon fades to a dark ground haze
-        col = mix( col, uHaze * 0.45, clamp( -h * 4.0, 0.0, 1.0 ) );
-        // the atmospheric band thins and vanishes with altitude
-        float band = exp( -abs(h) * 9.0 ) * ( 1.0 - uDark );
-        col += uHaze * band * 0.35;
-        // sun glow, also extinguished by darkness
-        float sd = max( dot( d, normalize( uSun ) ), 0.0 );
-        col += vec3( 1.0, 0.95, 0.86 ) * pow( sd, 260.0 ) * 3.0 * ( 1.0 - uDark * 0.85 );
-        col += vec3( 1.0, 0.9, 0.75 ) * pow( sd, 8.0 ) * 0.10 * ( 1.0 - uDark );
-        // -> space
-        col *= ( 1.0 - uDark );
-        gl_FragColor = vec4( col, 1.0 );
-      }`,
+    uniforms: skyUni, vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
   })
 );
 sky.frustumCulled = false;
 scene.add(sky);
+
+/* Outdoor image-based lighting generated from our own sky (replaces the
+   studio RoomEnvironment): bright sky dome over warm steppe-coloured ground. */
+{
+  const envScene = new THREE.Scene();
+  const envSky = new THREE.Mesh(
+    new THREE.SphereGeometry(60, 32, 16),
+    new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: {
+        uZen: skyUni.uZen, uHaze: skyUni.uHaze, uSun: skyUni.uSun,
+      },
+      vertexShader: SKY_VERT,
+      fragmentShader: /* glsl */`
+        uniform vec3 uZen, uHaze, uSun; varying vec3 vDir;
+        void main() {
+          vec3 d = normalize( vDir );
+          float up = clamp( d.y, 0.0, 1.0 );
+          vec3 col = mix( uHaze, uZen, pow( up, 0.42 ) );
+          float sd = max( dot( d, normalize( uSun ) ), 0.0 );
+          col += vec3( 1.0, 0.92, 0.8 ) * pow( sd, 6.0 ) * 0.5;
+          col = mix( col, vec3( 0.33, 0.29, 0.22 ), smoothstep( 0.0, -0.08, d.y ) );
+          gl_FragColor = vec4( col, 1.0 );
+        }`,
+    })
+  );
+  envScene.add(envSky);
+  scene.environment = pmrem.fromScene(envScene, 0.03).texture;
+  scene.environmentIntensity = 0.45;
+}
 
 /* --- stars --- */
 function starTexture() {
@@ -554,471 +601,209 @@ function starTexture() {
 /* ==================================================================== *
  *  ground + launch pad
  * ==================================================================== */
-function noiseCanvas(size, octaves) {
-  const c = document.createElement('canvas'); c.width = c.height = size;
-  const g = c.getContext('2d');
-  const img = g.createImageData(size, size);
-  const grids = [];
-  for (let o = 0; o < octaves; o++) {
-    const n = 4 << o;
-    const arr = new Float32Array(n * n);
-    for (let i = 0; i < arr.length; i++) arr[i] = Math.random();
-    grids.push({ n, arr });
-  }
-  const smooth = (t) => t * t * (3 - 2 * t);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let v = 0, amp = 1, tot = 0;
-      for (const { n, arr } of grids) {
-        const fx = (x / size) * n, fy = (y / size) * n;
-        const x0 = Math.floor(fx) % n, y0 = Math.floor(fy) % n;
-        const x1 = (x0 + 1) % n, y1 = (y0 + 1) % n;
-        const tx = smooth(fx - Math.floor(fx)), ty = smooth(fy - Math.floor(fy));
-        const a = arr[y0 * n + x0], b = arr[y0 * n + x1];
-        const c2 = arr[y1 * n + x0], d = arr[y1 * n + x1];
-        v += amp * ((a * (1 - tx) + b * tx) * (1 - ty) + (c2 * (1 - tx) + d * tx) * ty);
-        tot += amp; amp *= 0.55;
-      }
-      v /= tot;
-      const i = (y * size + x) * 4;
-      const r = 152 + v * 34, g = 133 + v * 30, b = 102 + v * 24;
-      img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = b; img.data[i + 3] = 255;
-    }
-  }
-  g.putImageData(img, 0, 0);
-  /* the value-noise lattice reads as a regular grid once the ground is seen
-     from altitude through the transparent plume tail - a light blur turns
-     it into featureless dust. Tile 3x3 before blurring and crop the centre:
-     blurring the bare canvas bleeds transparent black into its edges,
-     which tiles back into a visible grid when the camera gets close to the
-     steppe (e.g. at the landing site). */
-  const big = document.createElement('canvas'); big.width = big.height = size * 3;
-  const gb = big.getContext('2d');
-  for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-    gb.drawImage(c, size + dx * size, size + dy * size);
-  }
-  const c2 = document.createElement('canvas'); c2.width = c2.height = size;
-  const g2 = c2.getContext('2d');
-  g2.filter = 'blur(1.2px)';
-  g2.drawImage(big, -size, -size);
-  return c2;
-}
-
-const groundTex = new THREE.CanvasTexture(noiseCanvas(256, 5));
-groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
-groundTex.repeat.set(2600, 2600);
-groundTex.colorSpace = THREE.SRGBColorSpace;
-groundTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-
+/* The steppe is dust, not a mirror: keeping the IBL off it, plus a low
+   specular, stops grazing-angle Fresnel turning the whole plain into a
+   bright studio sheen. */
 const BLOCK_H = 16;                              // concrete block height below the deck
-const groundMat = new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1, metalness: 0 });
-/* The steppe is dust, not a mirror: seen from altitude the whole plain sits
-   at grazing incidence, where the Fresnel term approaches 1 and a standard
-   material turns into a bright studio mirror - the RoomEnvironment IBL and
-   the sun's specular sheen painted the ground tan no matter how dark the
-   albedo was set. Kill the IBL on it and nearly all of its specular. */
+const envTexLoader = new THREE.TextureLoader();
+const steppeTex = envTexLoader.load('./assets/textures/steppe/steppe_albedo.jpg');
+steppeTex.wrapS = steppeTex.wrapT = THREE.RepeatWrapping;
+steppeTex.colorSpace = THREE.SRGBColorSpace;
+steppeTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+const steppeMacroTex = envTexLoader.load('./assets/textures/steppe/steppe_macro.png');
+steppeMacroTex.wrapS = steppeMacroTex.wrapT = THREE.RepeatWrapping;
+steppeMacroTex.colorSpace = THREE.NoColorSpace;
+
+const groundMat = new THREE.MeshStandardMaterial({ map: steppeTex, roughness: 1, metalness: 0 });
 groundMat.envMapIntensity = 0.0;
-groundMat.specularIntensity = 0.15;
-/* The steppe sits at BLOCK_H below the launch deck, so the concrete block
-   and its flame trench stand proud of the ground exactly as at Site 1/5.
-   Extent is fixed in local units, then the mesh is scaled to the horizon. */
-const gShape = new THREE.Shape();
-gShape.moveTo(-1, -1); gShape.lineTo(1, -1); gShape.lineTo(1, 1); gShape.lineTo(-1, 1); gShape.closePath();
-const ground = new THREE.Mesh(new THREE.ShapeGeometry(gShape), groundMat);
+groundMat.specularIntensity = 0.06;
+/* Multi-scale world-space sampling of the steppe set: three rotated/offset
+   taps plus a macro-variation texture hide the tile completely, from the
+   landing camera right out to the horizon. */
+groundMat.onBeforeCompile = (sh) => {
+  sh.uniforms.uMacro = { value: steppeMacroTex };
+  sh.vertexShader = sh.vertexShader
+    .replace('#include <common>', '#include <common>\nvarying vec3 vGWorld;')
+    .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vGWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;');
+  sh.fragmentShader = sh.fragmentShader
+    .replace('#include <common>', '#include <common>\nuniform sampler2D uMacro;\nvarying vec3 vGWorld;')
+    .replace('#include <map_fragment>', /* glsl */`
+      vec2 gxz = vGWorld.xz;
+      float camDist = length( gxz - cameraPosition.xz );
+      vec3 cA = texture2D( map, gxz * 0.011 ).rgb;
+      vec3 cB = texture2D( map, mat2( 0.82, 0.57, -0.57, 0.82 ) * gxz * 0.047 + 0.37 ).rgb;
+      vec3 cC = texture2D( map, mat2( -0.42, 0.91, -0.91, -0.42 ) * gxz * 0.19 + 0.11 ).rgb;
+      vec2 mu = gxz * 0.00085;
+      float mR = texture2D( uMacro, mu ).r;
+      float mG = texture2D( uMacro, mu * 3.3 + 0.37 ).g;
+      float mB = texture2D( uMacro, gxz * 0.019 ).b;
+      // patchy dry / greener steppe drift at the ~1 km scale, constant per patch
+      vec3 avg = mix( vec3( 0.205, 0.212, 0.122 ), vec3( 0.285, 0.232, 0.138 ), smoothstep( 0.24, 0.78, mR ) );
+      avg = mix( avg, vec3( 0.330, 0.275, 0.175 ), smoothstep( 0.42, 0.86, mG ) * 0.45 );
+      avg *= 0.88 + 0.24 * mB;
+      // near-field: blended, de-saturated taps of the steppe albedo
+      vec3 ncol = cA * 0.44 + cB * 0.36 + cC * 0.20;
+      ncol = mix( vec3( dot( ncol, vec3( 0.30, 0.50, 0.20 ) ) ), ncol, 0.72 );
+      ncol *= ( 0.84 + 0.30 * mG ) * 1.62;
+      // distance fade: past ~150 m the micro detail dissolves into the patch colour
+      float nearF = 1.0 - smoothstep( 70.0, 560.0, camDist );
+      vec3 gcol = mix( avg, ncol, nearF );
+      diffuseColor.rgb *= gcol;
+    `);
+};
+/* 120 x 120 km plane: the steppe sits at BLOCK_H below the launch deck, so
+   the concrete block and flame trench stand proud of grade as at Site 1/5. */
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(120000, 120000, 1, 1), groundMat);
 ground.rotation.x = -Math.PI / 2;
 ground.position.y = -BLOCK_H;
-ground.scale.setScalar(30000);
+ground.receiveShadow = true;
+ground.renderOrder = -10;      // draw the base plain before any decal-like landing surfaces
 scene.add(ground);
 /* Haze so the steppe fades into the horizon instead of ending in a hard
    edge. near/far are pushed out of range once the air thins, and the
    colour darkens with the sky, so nothing is left hanging in orbit. */
-scene.fog = new THREE.Fog(0xcfe2f2, 320, 9000);
+scene.fog = new THREE.Fog(0xc6d8e8, 260, 4600);
 
-/* --- Baikonur-style pad: apron, flame trench, lattice service tower --- */
+/* --- Baikonur Site 1/5 launch complex --------------------------------- *
+ * The physical pad is modelled in Blender (tools/build_pad.py) and loaded
+ * as a GLB: riveted 40x40 m launch platform on piers over the flame pit,
+ * four counterweighted "tulip" support arms, two service-truss gantries
+ * that swing down before launch, two retracting cable/fuel masts, apron,
+ * rail line with rolling stock, tank farm, bunker, fences, floodlights
+ * (unlit: Vostok 1 lifted off at 11:07 local) and distant site context.
+ * ---------------------------------------------------------------------- */
 const pad = new THREE.Group();
 scene.add(pad);
-const concrete = new THREE.MeshStandardMaterial({ color: 0x9a968e, roughness: 0.95 });
-const steel = new THREE.MeshStandardMaterial({ color: 0x8c4a3a, roughness: 0.65, metalness: 0.35 });
-const steelDark = new THREE.MeshStandardMaterial({ color: 0x5a4038, roughness: 0.7, metalness: 0.3 });
-
-function box(w, h, d, mat, x, y, z, parent = pad) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-  m.position.set(x, y, z);
-  parent.add(m);
-  return m;
+const padAnim = { gantryL: null, gantryR: null, mastL: null, mastR: null, tulips: [] };
+const _qPad = new THREE.Quaternion();
+const _vPad = new THREE.Vector3();
+function padRotate(node, axis, ang) {
+  if (!node) return;
+  _qPad.setFromAxisAngle(_vPad.set(axis[0], axis[1], axis[2]), ang);
+  node.quaternion.copy(_qPad).multiply(node.userData.q0);
 }
-/* a lattice run between two points: 2 chords + zig-zag bracing */
-function lattice(p0, p1, w, mat, bays, parent = pad) {
-  const dir = new THREE.Vector3().subVectors(p1, p0);
-  const len = dir.length();
-  dir.normalize();
-  const up = Math.abs(dir.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
-  const side = new THREE.Vector3().crossVectors(dir, up).normalize().multiplyScalar(w / 2);
-  const quad = [
-    new THREE.Vector3().copy(p0).add(side), new THREE.Vector3().copy(p0).sub(side),
-    new THREE.Vector3().copy(p1).sub(side), new THREE.Vector3().copy(p1).add(side),
-  ];
-  for (const p of quad) {
-    const g = new THREE.CylinderGeometry(0.24, 0.24, len, 8, 1);
-    const m = new THREE.Mesh(g, mat);
-    m.position.copy(p).add(p0).multiplyScalar(0.5);
-    m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
-    parent.add(m);
-  }
-  for (let i = 0; i < bays; i++) {
-    const f0 = i / bays, f1 = (i + 1) / bays;
-    for (const s of [1, -1]) {
-      const A = new THREE.Vector3().lerpVectors(p0, p1, f0).addScaledVector(side, s);
-      const B = new THREE.Vector3().lerpVectors(p0, p1, f1).addScaledVector(side, -s);
-      const g = new THREE.CylinderGeometry(0.12, 0.12, A.distanceTo(B), 6, 1);
-      const m = new THREE.Mesh(g, mat);
-      m.position.copy(A).add(B).multiplyScalar(0.5);
-      m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3().subVectors(B, A).normalize());
-      parent.add(m);
+new GLTFLoader().load('./assets/baikonur-pad.glb', (gltf) => {
+  const root = gltf.scene;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    o.frustumCulled = false;
+    const m = o.material;
+    if (m && m.isMeshStandardMaterial) {
+      m.envMapIntensity = 0.55;
+      const nm = (m.name || '').toLowerCase();
+      if (nm.includes('glass')) {
+        // floodlight glass: unlit at 11 a.m., only a cold sky reflection
+        m.color.setHex(0x0d141a); m.roughness = 0.22; m.metalness = 0.45;
+        m.envMapIntensity = 1.3;
+      }
     }
+  });
+  pad.add(root);
+  const g = (n) => root.getObjectByName(n);
+  for (const [key, name] of [['gantryL', 'Gantry_L'], ['gantryR', 'Gantry_R'],
+                             ['mastL', 'Mast_L'], ['mastR', 'Mast_R']]) {
+    const o = g(name);
+    if (o) { o.userData.q0 = o.quaternion.clone(); padAnim[key] = o; }
   }
-}
-
-/* --- the flame-trench block ------------------------------------------- *
- * Baikonur Site 1/5 did not sit the vehicle on a flat apron: it stood on a
- * raised concrete deck over a deep flame trench, so the first stage could
- * fire below the vehicle and be turned out sideways under the structure.
- * Deck top is y = 0, which is where the rocket's base sits.
- * -------------------------------------------------------------------- */
-const DECK_H = 2.4;                       // deck slab thickness
-const BOD_H = BLOCK_H - DECK_H;            // 13.6: walls from under the deck to grade
-const SHADOW = new THREE.MeshStandardMaterial({ color: 0x14130f, roughness: 1 });
-const TR_W = 20, TR_D = 30;                // clear trench opening
-const BZ = -BOD_H / 2 - DECK_H;            // wall centre height
-const padWhite = new THREE.MeshStandardMaterial({ color: 0xc9cdcb, roughness: 0.85 });
-const asphalt = new THREE.MeshStandardMaterial({ color: 0x2c2e2e, roughness: 0.98 });
-const hazardRed = new THREE.MeshStandardMaterial({ color: 0x9d2a22, roughness: 0.8 });
-const lamp = new THREE.MeshStandardMaterial({ color: 0xfff3d0, emissive: 0xffe9b0, emissiveIntensity: 1.9, roughness: .4 });
-const glassDark = new THREE.MeshStandardMaterial({ color: 0x11181c, roughness: 0.35, metalness: 0.4 });
-
-/* small mesh helpers for the pad */
-function cyl(r1, r2, h, mat, x, y, z, parent = pad, seg = 14) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r1, r2, h, seg), mat);
-  m.position.set(x, y, z); parent.add(m); return m;
-}
-function sphere(r, mat, x, y, z, parent = pad, seg = 20) {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(r, seg, Math.max(8, seg >> 1)), mat);
-  m.position.set(x, y, z); parent.add(m); return m;
-}
-function tube(p0, p1, r, mat, parent = pad, seg = 8) {
-  const a = new THREE.Vector3(...p0), b = new THREE.Vector3(...p1);
-  const d = b.clone().sub(a), L = d.length();
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L, seg), mat);
-  m.position.copy(a).add(b).multiplyScalar(0.5);
-  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
-  parent.add(m); return m;
-}
-function railing(x, z, w, d, y, parent = pad, h = 1.15) {
-  for (const [px, pz] of [[-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]]) {
-    box(0.075, h, 0.075, steelDark, x + px * w / 2, y + h / 2, z + pz * d / 2, parent);
+  // hinge axes for the tulips: tangent to their azimuth around the pad centre
+  for (let i = 0; i < 4; i++) {
+    const o = g('Tulip_' + i);
+    if (!o) continue;
+    o.userData.q0 = o.quaternion.clone();
+    const phi = Math.atan2(o.position.z, o.position.x);
+    o.userData.axis = [-Math.sin(phi), 0, Math.cos(phi)];
+    padAnim.tulips.push(o);
   }
-  box(w, 0.06, 0.06, steelDark, x, y + h, z - d / 2, parent);
-  box(w, 0.06, 0.06, steelDark, x, y + h, z + d / 2, parent);
-  box(0.06, 0.06, d, steelDark, x - w / 2, y + h, z, parent);
-  box(0.06, 0.06, d, steelDark, x + w / 2, y + h, z, parent);
-  box(w, 0.04, 0.04, steelDark, x, y + h * 0.55, z - d / 2, parent);
-  box(w, 0.04, 0.04, steelDark, x, y + h * 0.55, z + d / 2, parent);
-}
-function stairs(x, z0, y0, y1, width, steps, parent = pad) {
-  const rise = (y1 - y0) / steps, run = 0.9;
-  for (let i = 0; i < steps; i++) {
-    box(width, 0.18, run, concrete, x, y0 + rise * (i + 1), z0 + run * (i + 0.5), parent);
-    if (i % 3 === 0) {
-      box(0.07, 1.0, 0.07, steelDark, x - width / 2, y0 + rise * (i + 1) + 0.5, z0 + run * (i + 0.5), parent);
-      box(0.07, 1.0, 0.07, steelDark, x + width / 2, y0 + rise * (i + 1) + 0.5, z0 + run * (i + 0.5), parent);
-    }
+  for (const o of [padAnim.mastL, padAnim.mastR]) {
+    if (!o) continue;
+    const s = Math.sign(o.position.x);
+    // mast azimuth is +-60 deg: tangent = (-u.z, 0, u.x)
+    o.userData.axis = [-0.866, 0, s * 0.5];
   }
-}
+}, undefined, (err) => showErr('pad: ' + err));
 
-/* --- apron, road and markings ---------------------------------------- *
- * Site 1/5 sits on a big concrete apron above the steppe; the rocket deck
- * is a raised flame-trench block in the middle. */
-box(150, 0.30, 120, concrete, 0, -BLOCK_H + 0.15, 0);       // main apron, top -15.7
-box(18, 0.12, 125, asphalt, -11, -BLOCK_H + 0.36, 43);      // access road
-for (let i = 0; i < 12; i++) {
-  box(0.32, 0.02, 5.5, padWhite, -11, -BLOCK_H + 0.43, 6 + i * 9.5);  // centre line
-}
-/* expansion joints in the apron */
-for (let x = -70; x <= 70; x += 12) box(0.10, 0.02, 112, steelDark, x, -BLOCK_H + 0.305, 0);
-for (let z = -54; z <= 54; z += 12) box(136, 0.02, 0.10, steelDark, 0, -BLOCK_H + 0.305, z);
-
-/* pad markings: a stencilled 1/5 and the pad name on the apron */
-(function padNumber() {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
-  const g = c.getContext('2d');
-  g.clearRect(0, 0, 512, 256);
-  g.fillStyle = 'rgba(235,230,218,0.82)';
-  g.font = 'bold 150px "DejaVu Sans Mono", monospace';
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('1/5', 256, 105);
-  g.font = 'bold 30px "DejaVu Sans Mono", monospace';
-  g.fillStyle = 'rgba(190,48,38,0.9)';
-  g.fillText("GAGARIN'S START", 256, 205);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(26, 13),
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
-  m.rotation.x = -Math.PI / 2;
-  m.position.set(8, -BLOCK_H + 0.33, 34);
-  pad.add(m);
-})();
-
-/* --- the flame-trench block ------------------------------------------- *
- * Deck top is y = 0, where the rocket base sits.  The trench mouth at the
- * front, the sloped deflector and the soot on the deck are what make the
- * pad read as a launch complex rather than a concrete box. */
-box(46, DECK_H, 38, concrete, 0, -DECK_H / 2, 0);                    // launch deck
-box(TR_W, BOD_H, TR_D, SHADOW, 0, BZ, -2);                           // trench void
-box(12, BOD_H, 38, concrete, -18, BZ, 0);                            // side walls
-box(12, BOD_H, 38, concrete,  18, BZ, 0);
-box(48, BOD_H, 11, concrete, 0, BZ, -15);                            // back wall
-box(12, BOD_H, 10, concrete, -16, BZ, 14);                           // front piers
-box(12, BOD_H, 10, concrete,  16, BZ, 14);
-box(TR_W + 4, 3, 10, concrete, 0, -DECK_H - 1.5, 14);                // lintel over the mouth
-box(TR_W - 2, 10.5, 0.6, SHADOW, 0, -9.5, 15.2);                     // dark trench mouth
-box(TR_W + 2, 0.8, 1.2, steelDark, 0, -4.2, 15.6);                   // steel edge beam
-const deflector = box(18, 1.4, 12, concrete, 0, -14.3, 6.0);         // sloped flame deflector
-deflector.rotation.x = -0.55;
-/* black scorching around the exhaust opening */
-(function soot() {
-  const c = document.createElement('canvas'); c.width = c.height = 128;
-  const g = c.getContext('2d');
-  const rg = g.createRadialGradient(64, 64, 4, 64, 64, 64);
-  rg.addColorStop(0, 'rgba(8,7,6,0.85)'); rg.addColorStop(0.55, 'rgba(20,17,14,0.45)');
-  rg.addColorStop(1, 'rgba(30,26,20,0)');
-  g.fillStyle = rg; g.fillRect(0, 0, 128, 128);
-  const tex = new THREE.CanvasTexture(c);
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(34, 30),
-    new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
-  m.rotation.x = -Math.PI / 2; m.position.set(0, 0.012, 1.5); pad.add(m);
-})();
-/* sloping deflector cheeks funnelling the exhaust out of the trench */
-for (const sgn of [-1, 1]) {
-  const cheek = box(1.8, 9, 13, concrete, sgn * (TR_W / 2 - 0.9), -DECK_H - 4.5, 3);
-  cheek.rotation.z = sgn * 0.3;
-}
-/* low blast wall behind the pad */
-box(86, 5, 4, concrete, 0, -13.5, -27);
-
-/* --- launch table / hold-down ring ------------------------------------ */
-const ring = new THREE.Mesh(new THREE.TorusGeometry(5.0, 0.45, 8, 32), steel);
-ring.rotation.x = Math.PI / 2; ring.position.set(0, 0.45, 0); pad.add(ring);
-for (let i = 0; i < 4; i++) {
-  const a = Math.PI / 4 + i * Math.PI / 2;
-  box(1.5, 1.6, 1.5, steelDark, 4.1 * Math.cos(a), 0.8, 4.1 * Math.sin(a));
-  box(0.35, 2.4, 0.35, steel, 4.1 * Math.cos(a), 1.9, 4.1 * Math.sin(a));
-}
-
-/* deck-edge hazard stripes and concrete formwork joints */
-(function deckDetails() {
-  const hc = document.createElement('canvas'); hc.width = hc.height = 64;
-  const hg = hc.getContext('2d');
-  hg.fillStyle = '#c9a227'; hg.fillRect(0, 0, 64, 64);
-  hg.strokeStyle = '#1b1712'; hg.lineWidth = 18;
-  for (let i = -64; i < 128; i += 36) { hg.beginPath(); hg.moveTo(i, 0); hg.lineTo(i + 64, 64); hg.stroke(); }
-  const ht = new THREE.CanvasTexture(hc);
-  ht.wrapS = ht.wrapT = THREE.RepeatWrapping; ht.colorSpace = THREE.SRGBColorSpace;
-  const hm = new THREE.MeshStandardMaterial({ map: ht, roughness: 0.82 });
-  const strip = (w, x, z, spin = 0) => {
-    const t = ht.clone(); t.needsUpdate = true; t.repeat.set(w / 2.4, 1);
-    const mat = hm.clone(); mat.map = t;
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, 1.15), mat);
-    m.rotation.set(-Math.PI / 2, 0, spin);
-    m.position.set(x, 0.035, z); pad.add(m);
+/* --- apron markings, trench soot decals and the flag (canvas overlays) - */
+(function padOverlays() {
+  const decal = (w, h, draw, opts = {}) => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    return new THREE.Mesh(new THREE.PlaneGeometry(opts.pw || 10, opts.ph || 5),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false,
+        opacity: opts.opacity ?? 1, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
   };
-  strip(45.5, 0, 18.35); strip(45.5, 0, -18.35);
-  strip(37.5, 22.3, 0, Math.PI / 2); strip(37.5, -22.3, 0, Math.PI / 2);
-  // formwork joints on the block faces
-  for (let x = -22; x <= 22; x += 5.5) box(0.08, BOD_H, 0.07, steelDark, x, BZ, 19.02);
-  for (const z of [-4, -9, -14]) box(46, 0.07, 0.07, steelDark, 0, z, 19.02);
-  for (const z of [-16, -8, 0, 8, 16]) {
-    box(0.07, BOD_H, 0.08, steelDark, -24.02, BZ, z);
-    box(0.07, BOD_H, 0.08, steelDark, 24.02, BZ, z);
-  }
-  // cable trays / pipes along the block
-  box(0.35, 0.35, 28, steelDark, -24.4, -3.5, 0);
-  box(0.22, 0.22, 28, steel, -24.4, -5.0, 0);
-})();
+  // stencilled site number on the apron: bare "1/5" + country stencil
+  const mark = decal(1024, 512, (g, w, h) => {
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = 'rgba(232,228,214,0.80)';
+    g.font = 'bold 300px "DejaVu Sans Mono", monospace';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('1/5', w / 2, h * 0.42);
+    g.font = 'bold 74px "DejaVu Sans Mono", monospace';
+    g.fillStyle = 'rgba(232,228,214,0.62)';
+    g.fillText('С С С Р', w / 2, h * 0.83);
+  }, { pw: 21, ph: 10.5 });
+  mark.rotation.x = -Math.PI / 2;
+  mark.position.set(6, -15.675, 44);
+  pad.add(mark);
 
-/* --- service tower, platforms, stairs and crane ----------------------- */
-const TX = 20, TZ = 0, TW = 9.0, TH = 46;
-for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-  lattice(new THREE.Vector3(TX + sx * TW / 2, 0, TZ + sz * TW / 2),
-          new THREE.Vector3(TX + sx * TW / 2, TH, TZ + sz * TW / 2), 0.7, steel, 22);
-}
-for (let y = 7; y < TH; y += 7) {
-  lattice(new THREE.Vector3(TX - TW / 2, y, TZ - TW / 2), new THREE.Vector3(TX + TW / 2, y, TZ - TW / 2), 0.6, steelDark, 4);
-  lattice(new THREE.Vector3(TX - TW / 2, y, TZ + TW / 2), new THREE.Vector3(TX + TW / 2, y, TZ + TW / 2), 0.4, steelDark, 4);
-  lattice(new THREE.Vector3(TX - TW / 2, y, TZ - TW / 2), new THREE.Vector3(TX - TW / 2, y, TZ + TW / 2), 0.6, steelDark, 4);
-  lattice(new THREE.Vector3(TX + TW / 2, y, TZ - TW / 2), new THREE.Vector3(TX + TW / 2, y, TZ + TW / 2), 0.6, steelDark, 4);
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    box(1.5, 0.8, 1.5, steelDark, TX + sx * TW / 2, y, TZ + sz * TW / 2);
-  }
-}
-/* platforms with railings and a floor at each working level */
-for (const y of [8, 16, 24, 32, 40, 46]) {
-  box(TW + 4, 0.34, TW + 4, steelDark, TX, y, TZ);
-  railing(TX, TZ, TW + 4, TW + 4, y + 0.17);
-}
-/* straight staircase up the front face of the tower */
-/* crane cab and jib at the top */
-box(5.0, 3.2, 4.2, steelDark, TX - 1.5, TH + 2.4, TZ);
-box(3.2, 1.4, 2.4, glassDark, TX - 3.0, TH + 2.8, TZ + 2.2);
-box(18, 0.7, 0.9, steel, TX - 10, TH + 4.4, TZ);
-tube([TX - 1.0, TH + 4.4, TZ], [TX - 8.5, TH + 0.2, TZ], 0.06, steelDark);
-box(0.5, 1.2, 0.5, steelDark, TX - 8.5, TH + 0.8, TZ);
-/* access ladder on the tower's outer face */
-for (const z of [TZ + TW / 2 + 0.18, TZ + TW / 2 + 0.66]) {
-  box(0.06, 8.0, 0.06, steelDark, TX, 4.0, z);
-}
-for (let y = 0.35; y < 8.0; y += 0.55) {
-  box(0.05, 0.05, 0.55, steelDark, TX, y, TZ + TW / 2 + 0.42);
-}
-/* red/white bands on the legs */
-for (const y of [10, 20, 30, 40]) {
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    box(0.9, 0.55, 0.9, padWhite, TX + sx * TW / 2, y, TZ + sz * TW / 2);
-  }
-}
-/* cable mast alongside the tower, with tie cables to the top */
-lattice(new THREE.Vector3(TX + TW / 2 + 3.0, 0, TZ - 3),
-        new THREE.Vector3(TX + TW / 2 + 3.0, TH + 8, TZ - 3), 0.7, steelDark, 20);
-box(2.2, 0.6, 2.2, steelDark, TX + TW / 2 + 3.0, TH + 8, TZ - 3);
-for (const y of [16, 28, 40]) {
-  tube([TX + TW / 2, y, TZ], [TX + TW / 2 + 3.0, y + 3, TZ - 3], 0.045, steelDark);
-}
+  // soft soot plume above the flame-trench mouth and around the central aperture
+  const sootTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d');
+    const rg = g.createRadialGradient(128, 150, 8, 128, 128, 128);
+    rg.addColorStop(0, 'rgba(8,7,6,0.82)'); rg.addColorStop(0.45, 'rgba(18,15,12,0.42)');
+    rg.addColorStop(1, 'rgba(24,20,16,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, 256, 256);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  })();
+  const sootMat = new THREE.MeshBasicMaterial({ map: sootTex, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const sm = new THREE.Mesh(new THREE.PlaneGeometry(34, 22), sootMat);
+  sm.position.set(0, -10.0, 22.62); pad.add(sm);            // above the mouth on the lintel
+  const sm2 = new THREE.Mesh(new THREE.PlaneGeometry(38, 26), sootMat);
+  sm2.rotation.x = -Math.PI / 2; sm2.position.set(0, 0.03, 4); pad.add(sm2);
+  const sm3 = new THREE.Mesh(new THREE.PlaneGeometry(30, 16), sootMat.clone());
+  sm3.material.opacity = 0.85;
+  sm3.rotation.x = -Math.PI / 2; sm3.position.set(0, -15.66, 36); pad.add(sm3);
 
-/* --- hold-down arms with hydraulic rams and counterweights ------------ */
-const holdArms = [];
-for (const [ax, az] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-  const HX = 13.2, HZ = 13.2;                   // hinge on the deck
-  const arm = new THREE.Group();
-  arm.position.set(HX * ax, 0, HZ * az);
-  const aim = Math.atan2(-HX * ax, -HZ * az);        // local +Z faces centre
-  arm.rotation.order = 'YXZ';
-  arm.rotation.y = aim;
-  pad.add(arm);
-  lattice(new THREE.Vector3(0, 0.4, 0), new THREE.Vector3(0, 12, 15.9), 1.6, steel, 4, arm);
-  box(2.6, 2.0, 1.8, steelDark, 0, 12, 15.9, arm);   // clamp pad
-  tube([0, 0.5, 2.0], [0, 8.0, 12.0], 0.28, padWhite, arm, 10);  // hydraulic ram
-  box(4.0, 2.2, 2.6, steelDark, 0, -1.0, -4.0, arm);             // counterweight
-  holdArms.push({ g: arm, aim });
-}
-
-/* --- service-tower swing arms: they pull back before ignition -------- */
-const swingArms = [];
-for (const y of [12, 20, 31, 40]) {
-  const sw = new THREE.Group();
-  sw.position.set(TX - TW / 2, y, 0);
-  pad.add(sw);
-  lattice(new THREE.Vector3(0, 0, 0), new THREE.Vector3(-11.5, 0, 0), 1.1, steel, 3, sw);
-  box(2.4, 1.6, 3.6, steelDark, -10.2, 0, 0, sw);
-  box(0.18, 0.18, 3.0, steelDark, -10.2, 0.9, 0, sw);            // umbilical cable
-  tube([-10.2, 0, 0], [-15.4, 0, 0], 0.06, steelDark, sw);       // cable to vehicle
-  for (const z of [-1.6, 1.6]) box(2.0, 0.08, 0.08, steelDark, -10.2, 1.05, z, sw);
-  swingArms.push(sw);
-}
-/* umbilical mast / torch */
-lattice(new THREE.Vector3(TX + TW / 2 + 1.6, 0, 0), new THREE.Vector3(TX + TW / 2 + 1.6, 18, 0), 1.0, steelDark, 4);
-
-/* --- propellant storage, water tower, bunker and transporter ---------- */
-for (const [x, z] of [[-58, -42], [-46, 46]]) {
-  sphere(4.0, padWhite, x, -11.5, z);
-  for (const [lx, lz] of [[-2.2, -2.2], [2.2, -2.2], [-2.2, 2.2], [2.2, 2.2]]) {
-    cyl(0.35, 0.45, 4.6, steelDark, x + lx, -13.9, z + lz);
-  }
-  box(8.0, 0.4, 8.0, concrete, x, -15.6, z);
-  tube([x, -12.0, z], [x + 15, -12.0, z], 0.25, steelDark);
-}
-cyl(2.6, 2.6, 12, padWhite, -62, -13.2, 4);
-for (const x of [-66, -58]) { box(1.6, 1.5, 7, concrete, x, -15.1, 4); }
-/* water tower */
-for (const [lx, lz] of [[-3, -3], [3, -3], [-3, 3], [3, 3]]) {
-  cyl(0.35, 0.35, 14, steelDark, -72 + lx, -9, -48 + lz);
-}
-cyl(4.2, 4.2, 5.5, padWhite, -72, 1.5, -48);
-cyl(4.0, 2.6, 1.2, steel, -72, 4.85, -48);
-/* control bunker */
-box(14, 6.5, 11, concrete, -55, -12.7, 22);
-box(15, 0.7, 12, concrete, -55, -9.2, 22);
-box(2.8, 2.2, 0.4, glassDark, -55, -11.4, 27.6);
-cyl(0.2, 0.2, 7, steelDark, -49, -6.5, 25);
-/* rail transporter on the right, clear of the plume */
-for (const x of [31, 35]) {
-  box(0.35, 0.25, 96, steelDark, x, -15.55, 0);
-  for (let z = -46; z <= 46; z += 4) box(2.0, 0.12, 0.4, steelDark, 33, -15.8, z);
-}
-box(6.0, 1.2, 20, steelDark, 33, -14.9, -18);
-for (const z of [-26, -22, -14, -10]) for (const x of [30.5, 35.5]) cyl(0.9, 0.9, 0.5, steelDark, x, -15.2, z, pad, 12);
-lattice(new THREE.Vector3(33, -13.8, -28), new THREE.Vector3(33, -13.8, 4), 3.2, steel, 12);
-box(3.0, 0.8, 4.0, steelDark, 33, -11.8, -28);
-box(2.4, 2.8, 2.0, steelDark, 33, -12.7, 4);
-/* low perimeter fence */
-for (let z = -52; z <= 52; z += 13) {
-  for (const x of [-58, 58]) {
-    box(0.12, 2.2, 0.12, steelDark, x, -14.9, z);
-  }
-}
-for (let x = -58; x <= 58; x += 13) {
-  for (const z of [-52, 52]) box(0.12, 2.2, 0.12, steelDark, x, -14.9, z);
-}
-for (const [x, z, w, d] of [[0, -52, 116, 0.06], [0, 52, 116, 0.06], [-58, 0, 0.06, 104], [58, 0, 0.06, 104]]) {
-  box(w, 0.05, d, steelDark, x, -13.9, z);
-  box(w, 0.05, d, steelDark, x, -14.5, z);
-}
-
-/* --- floodlights, flag and distant buildings ------------------------- */
-for (const [fx, fz] of [[-44, -38], [-46, 40], [34, 44], [-6, 52], [-60, 0], [60, 0], [0, -58], [0, 58]]) {
-  lattice(new THREE.Vector3(fx, -16, fz), new THREE.Vector3(fx, 22, fz), 0.7, steelDark, 6);
-  box(8.0, 0.35, 0.8, steelDark, fx, 22.2, fz);
-  for (let i = -1; i <= 1; i++) box(1.6, 1.0, 1.2, lamp, fx + i * 2.6, 22.9, fz);
-}
-/* Soviet flag on a mast: gold hammer-and-sickle and star on red */
-const flagPole = cyl(0.16, 0.22, 22, steelDark, -30, -5, -12);
-(function flag() {
+  // Soviet flag on a mast left of the pad (1955-1980 flag: hammer, sickle, star)
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 16.2, 10),
+    new THREE.MeshStandardMaterial({ color: 0x6f6a62, roughness: 0.6, metalness: 0.4 }));
+  pole.position.set(-35.0, -7.6, 20.0); pole.castShadow = true; pad.add(pole);
   const c = document.createElement('canvas'); c.width = 300; c.height = 200;
   const g = c.getContext('2d');
   g.fillStyle = '#b3261e'; g.fillRect(0, 0, 300, 200);
   const gold = '#f2c94c';
-  const drawStar = (cx, cy, r, fill) => {
-    g.fillStyle = fill; g.beginPath();
-    for (let i = 0; i < 10; i++) {
-      const a = -Math.PI / 2 + i * Math.PI / 5;
-      const rr = i % 2 ? r * 0.42 : r;
-      const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr;
-      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
-    }
-    g.closePath(); g.fill();
-  };
-  drawStar(64, 38, 20, gold);
+  g.fillStyle = gold; g.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? 8.5 : 20;
+    const x = 64 + Math.cos(a) * rr, y = 38 + Math.sin(a) * rr;
+    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  }
+  g.closePath(); g.fill();
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(4.8, 3.2),
+    new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.85 }));
+  flag.position.set(-32.55, -1.15, 20.0); flag.rotation.y = 0.16; flag.castShadow = true; pad.add(flag);
   const emblem = new Image();
   emblem.onload = () => {
-    const e = document.createElement('canvas'); e.width = e.height = 100;
+    const e = document.createElement('canvas'); e.width = e.height = 120;
     const eg = e.getContext('2d');
-    eg.drawImage(emblem, 0, 0, 100, 100);
+    eg.drawImage(emblem, 0, 0, 120, 120);
     eg.globalCompositeOperation = 'source-in';
-    eg.fillStyle = gold; eg.fillRect(0, 0, 100, 100);
+    eg.fillStyle = gold; eg.fillRect(0, 0, 120, 120);
     g.globalCompositeOperation = 'source-over';
-    g.drawImage(e, 24, 52, 80, 80);
+    g.drawImage(e, 22, 54, 88, 88);
     tex.needsUpdate = true;
   };
   emblem.src = './tools/emblem_source.png';
-  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 4.1),
-    new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.85 }));
-  m.position.set(-26.8, 14.4, -12); m.rotation.y = 0.18; pad.add(m);
 })();
-/* a few steppe structures so the horizon is not empty */
-for (const [x, z, w, h, d] of [[-82, -48, 16, 6, 10], [-92, 28, 12, 4, 8], [68, -52, 20, 7, 12], [78, 34, 10, 4, 8]]) {
-  box(w, h, d, concrete, x, -BLOCK_H + h / 2, z);
-  box(w + 1, 0.5, d + 1, concrete, x, -BLOCK_H + h, z);
-}
-/* low perimeter walls replaced by the fence above */
+
 /* ==================================================================== *
  *  Earth
  * ==================================================================== */
@@ -1076,6 +861,486 @@ const qOrbit = (() => {
 const orbitNormal = new THREE.Vector3(1, 0, 0).applyQuaternion(qOrbit);
 const orbitPivot = new THREE.Group();     // capsule's orbital frame
 scene.add(earthGroup, orbitPivot);
+
+/* ==================================================================== *
+ *  landing site: Saratov steppe near Smelovka, 12 April 1961
+ *
+ *  Gagarin's report: a freshly ploughed, soft field; a ravine with a
+ *  stream, a hut beyond it, patches of snow still lying in the grassland,
+ *  a road toward Engels and the Volga glinting in the distance.  The SA
+ *  lay charred ~1.5 km away under a white canopy; Gagarin came down under
+ *  his orange canopies.  Separation is compressed to 45 m for framing.
+ * ==================================================================== */
+const LAND_SITE = landPose(1, new THREE.Vector3());
+const LAND_FD = (() => {
+  const pA = orbitCapPos(T_RETRO, new THREE.Vector3());
+  const d = orbitCapPos(T_RETRO + 0.002, new THREE.Vector3()).sub(pA);
+  d.y = 0; d.normalize(); return d;
+})();
+const LAND_SIDE = new THREE.Vector3(-LAND_FD.z, 0, LAND_FD.x);
+const LAND_SEP = 12;                                  // 1.5 km compressed for framing
+const GAG_SITE = LAND_SITE.clone().addScaledVector(LAND_SIDE, LAND_SEP);
+const LAND_CENTER = LAND_SITE.clone().addScaledVector(LAND_SIDE, LAND_SEP * 0.5);
+const LAND_VIEW = (() => {
+  // three-quarter view of Gagarin from his sunlit front side
+  const perp = new THREE.Vector3(-LAND_SIDE.z, 0, LAND_SIDE.x);
+  if (perp.x * -0.50 + perp.z * 0.84 < 0) perp.multiplyScalar(-1);
+  return new THREE.Vector3().copy(LAND_SIDE).multiplyScalar(-0.80)
+    .addScaledVector(perp, 0.60).normalize();
+})();
+const LAND_VIEW_H = new THREE.Vector3(LAND_VIEW.x, 0, LAND_VIEW.z).normalize();
+const LAND_VPERP = new THREE.Vector3(-LAND_VIEW.z, 0, LAND_VIEW.x);
+const GROUND_Y = -BLOCK_H;
+const _lc1 = new THREE.Color();
+
+function hash2(x, y) { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); }
+function vnoise2(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  return lerp(lerp(hash2(xi, yi), hash2(xi + 1, yi), u),
+              lerp(hash2(xi, yi + 1), hash2(xi + 1, yi + 1), u), v);
+}
+function fbm2(x, y, oct = 4) {
+  let a = 0.5, f = 1, s = 0, t = 0;
+  for (let i = 0; i < oct; i++) { s += a * vnoise2(x * f, y * f); t += a; a *= 0.5; f *= 2.03; }
+  return s / t;
+}
+function rng32(seed) {
+  let a = seed >>> 0;
+  return () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function terrainH(x, z) {
+  const d = Math.hypot(x - LAND_CENTER.x, z - LAND_CENTER.z);
+  const edge = 1 - sstep(125, 172, d);
+  const flat = Math.min(1, Math.max(0, (Math.hypot(x - GAG_SITE.x, z - GAG_SITE.z) - 16) / 16)) *
+               Math.min(1, Math.max(0, (Math.hypot(x - LAND_SITE.x, z - LAND_SITE.z) - 10) / 14));
+  const h = (fbm2(x * 0.024 + 3.1, z * 0.024 + 7.7, 3) - 0.5) * 1.7 +
+            (fbm2(x * 0.09 + 1.3, z * 0.09 + 5.1, 2) - 0.5) * 0.30;
+  return h * flat * edge;
+}
+
+/* --- freshly ploughed field around Gagarin's touchdown ---------------- */
+const PLOW_RA = 30, PLOW_RB = 9.0, FURROW = 1.35, FURROW_AMP = 0.070;
+function plowMask(u, v) {
+  const rho = Math.hypot(u / PLOW_RA, v / PLOW_RB);
+  const wob = (fbm2(u * 0.06 + 7.3, v * 0.06 + 2.1, 2) - 0.5) * 0.16;
+  return 1 - sstep(0.74, 1.03, rho + wob);
+}
+
+/* Cut a hole in the 120 km base plane around the landing site: the detailed
+   landing patch fills it exactly, so no two ground surfaces ever overlap
+   (which caused depth-fighting against the huge base triangles). */
+{
+  const sh = new THREE.Shape();
+  sh.moveTo(-60000, -60000); sh.lineTo(60000, -60000);
+  sh.lineTo(60000, 60000); sh.lineTo(-60000, 60000); sh.closePath();
+  const hpath = new THREE.Path();
+  hpath.absarc(LAND_CENTER.x, -LAND_CENTER.z, 168, 0, Math.PI * 2, true);
+  sh.holes.push(hpath);
+  ground.geometry.dispose();
+  ground.geometry = new THREE.ShapeGeometry(sh, 48);
+}
+
+const landingSite = new THREE.Group();
+scene.add(landingSite);
+
+/* --- steppe terrain patch around the landing site --------------------- */
+const landNormTex = envTexLoader.load('./assets/textures/steppe/steppe_normal.jpg');
+landNormTex.wrapS = landNormTex.wrapT = THREE.RepeatWrapping;
+landNormTex.colorSpace = THREE.NoColorSpace;
+const soilTex = envTexLoader.load('./assets/textures/steppe/soil_albedo.jpg');
+soilTex.wrapS = soilTex.wrapT = THREE.RepeatWrapping; soilTex.colorSpace = THREE.SRGBColorSpace;
+const snowTex = envTexLoader.load('./assets/textures/steppe/snow_albedo.jpg');
+snowTex.wrapS = snowTex.wrapT = THREE.RepeatWrapping; snowTex.colorSpace = THREE.SRGBColorSpace;
+for (const t of [landNormTex, soilTex, snowTex]) t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+const landPatchMat = new THREE.MeshStandardMaterial({
+  map: steppeTex, normalMap: landNormTex, normalScale: new THREE.Vector2(0.55, 0.55),
+  roughness: 1, metalness: 0, vertexColors: true, envMapIntensity: 0.0, side: THREE.DoubleSide,
+});
+landPatchMat.color.setRGB(1.03, 1.06, 1.22);
+landPatchMat.specularIntensity = 0.05;
+{
+  const segs = 72, rings = 28, R = 172;
+  const pos = [], uv = [], col = [], idx = [];
+  const cA = new THREE.Color(1.00, 0.97, 0.90), cB = new THREE.Color(0.80, 0.86, 0.70);
+  const cC = new THREE.Color(1.06, 1.02, 0.94);
+  const pushV = (wx, wz) => {
+    // sink the base terrain beneath the ploughed field: the two surfaces
+    // are then never near-coplanar, so there is no z-fighting from any angle
+    const du = wx - GAG_SITE.x, dz = wz - GAG_SITE.z;
+    const lu = du * LAND_FD.x + dz * LAND_FD.z, lv = du * LAND_SIDE.x + dz * LAND_SIDE.z;
+    const h = terrainH(wx, wz) - 0.95 * plowMask(lu, lv);
+    pos.push(wx - LAND_CENTER.x, GROUND_Y + 0.025 + h, wz - LAND_CENTER.z);
+    uv.push(wx / 26, wz / 26);
+    const n1 = fbm2(wx * 0.03 + 11, wz * 0.03 + 4, 2);
+    const n2 = fbm2(wx * 0.11 + 2, wz * 0.11 + 9, 2);
+    const c = _lc1.copy(cA).lerp(cB, sstep(0.35, 0.75, n1) * 0.55).lerp(cC, n2 * 0.35);
+    col.push(c.r, c.g, c.b);
+  };
+  pushV(LAND_CENTER.x, LAND_CENTER.z);
+  for (let i = 1; i <= rings; i++) {
+    const rr = R * Math.pow(i / rings, 1.12);
+    for (let j = 0; j < segs; j++) {
+      const a = (j / segs) * Math.PI * 2;
+      pushV(LAND_CENTER.x + Math.cos(a) * rr, LAND_CENTER.z + Math.sin(a) * rr);
+    }
+  }
+  for (let j = 0; j < segs; j++) idx.push(0, 1 + (j + 1) % segs, 1 + j);
+  for (let i = 1; i < rings; i++) {
+    const r0 = 1 + (i - 1) * segs, r1 = 1 + i * segs;
+    for (let j = 0; j < segs; j++) {
+      const j1 = (j + 1) % segs;
+      idx.push(r0 + j, r0 + j1, r1 + j1, r0 + j, r1 + j1, r1 + j);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, landPatchMat);
+  mesh.position.set(LAND_CENTER.x, 0, LAND_CENTER.z);
+  mesh.receiveShadow = true;
+  landingSite.add(mesh);
+  // the patch positions were stored relative to LAND_CENTER
+}
+
+{
+  const NU = 58, NV = 24;
+  const pos = [], uv = [], col = [], idx = [];
+  const U = new THREE.Vector3(LAND_FD.x, 0, LAND_FD.z);      // along furrows
+  const V = new THREE.Vector3(LAND_SIDE.x, 0, LAND_SIDE.z);  // across furrows
+  for (let j = 0; j <= NV; j++) {
+    for (let i = 0; i <= NU; i++) {
+      const u = (i / NU * 2 - 1) * (PLOW_RA + 3);
+      const v = (j / NV * 2 - 1) * (PLOW_RB + 3);
+      const m = plowMask(u, v);
+      const wx = GAG_SITE.x + U.x * u + V.x * v;
+      const wz = GAG_SITE.z + U.z * u + V.z * v;
+      // furrows across the plough direction, with a soft trough at the centre
+      const wob = Math.sin(u * 0.13) * 0.35 + Math.sin(u * 0.31 + 1.7) * 0.14;
+      const fur = Math.cos((v / FURROW) * Math.PI * 2 + Math.PI + wob);
+      const clod = (fbm2(wx * 0.55 + 3.3, wz * 0.55 + 8.1, 2) - 0.5) * 0.040;
+      const h = m * (0.075 + fur * FURROW_AMP + clod);
+      pos.push(wx - GAG_SITE.x, GROUND_Y + 0.060 + h, wz - GAG_SITE.z);
+      uv.push(wx / 2.6, wz / 2.6);
+      const shade = 0.76 + 0.34 * (fur * 0.5 + 0.5) + (fbm2(wx * 0.25, wz * 0.25, 2) - 0.5) * 0.16;
+      col.push(shade * 1.02, shade * 0.98, shade * 0.92);
+    }
+  }
+  for (let j = 0; j < NV; j++) for (let i = 0; i < NU; i++) {
+    const a = j * (NU + 1) + i, b = a + 1, c = a + NU + 1, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({ map: soilTex, roughness: 1, metalness: 0,
+    vertexColors: true, envMapIntensity: 0.0, side: THREE.DoubleSide,
+    polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8 });
+  mat.color.setRGB(1.45, 1.42, 1.38);
+  mat.specularIntensity = 0.04;
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(GAG_SITE.x, 0, GAG_SITE.z);
+  mesh.receiveShadow = true;
+  landingSite.add(mesh);
+}
+
+/* --- lingering snow patches in the grassland -------------------------- */
+{
+  const snowMat = new THREE.MeshStandardMaterial({ map: snowTex, roughness: 0.72, metalness: 0,
+    vertexColors: true, envMapIntensity: 0.25, side: THREE.DoubleSide });
+  const list = [[-34, 26, 8.5, 5.0, 0.4], [16, -34, 7.0, 4.4, 1.2], [56, 20, 9.0, 5.2, 0.2],
+                [-10, 56, 6.0, 3.6, 0.9], [-48, -26, 8.0, 4.6, 0.6], [74, -30, 7.5, 4.8, 1.5],
+                [-22, -52, 6.5, 3.8, 0.3], [38, 62, 5.5, 3.2, 1.0]];
+  const U = new THREE.Vector3(LAND_FD.x, 0, LAND_FD.z);
+  const V = new THREE.Vector3(LAND_SIDE.x, 0, LAND_SIDE.z);
+  const pos = [], uv = [], col = [], idx = [];
+  let base = 0;
+  for (const [su, sv, rx, rz, rot] of list) {
+    const cx = LAND_CENTER.x + U.x * su + V.x * sv;
+    const cz = LAND_CENTER.z + U.z * su + V.z * sv;
+    const N = 26, RINGS = 4;
+    const cs = Math.cos(rot), sn = Math.sin(rot);
+    const top = terrainH(cx, cz);
+    const addV = (lx, lz, lift, shade) => {
+      const wx = cx + cs * lx - sn * lz, wz = cz + sn * lx + cs * lz;
+      pos.push(wx - cx, GROUND_Y + 0.055 + top + lift, wz - cz);
+      uv.push(wx / 7.5, wz / 7.5);
+      col.push(shade, shade, shade * 1.02);
+    };
+    addV(0, 0, 0.10, 1.0);
+    for (let i = 1; i <= RINGS; i++) {
+      const rr = i / RINGS;
+      for (let j = 0; j < N; j++) {
+        const a = (j / N) * Math.PI * 2;
+        const wob = 0.78 + 0.34 * fbm2(Math.cos(a) * 2 + su, Math.sin(a) * 2 + sv, 2);
+        addV(Math.cos(a) * rx * rr * wob, Math.sin(a) * rz * rr * wob,
+             0.10 * (1 - rr * rr) + (1 - rr) * 0.02, 0.86 + 0.14 * (1 - rr));
+      }
+    }
+    for (let j = 0; j < N; j++) idx.push(base, base + 1 + (j + 1) % N, base + 1 + j);
+    for (let i = 1; i < RINGS; i++) {
+      const r0 = base + 1 + (i - 1) * N, r1 = base + 1 + i * N;
+      for (let j = 0; j < N; j++) {
+        const j1 = (j + 1) % N;
+        idx.push(r0 + j, r1 + j1, r1 + j, r0 + j, r0 + j1, r1 + j1);
+      }
+    }
+    base += 1 + RINGS * N;
+    // snow meshes are stored relative to their own centre: rebuild in world coords
+    const cnt = 1 + RINGS * N;
+    for (let k = pos.length - cnt * 3; k < pos.length; k += 3) {
+      pos[k] += cx; pos[k + 2] += cz;
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, snowMat);
+  mesh.receiveShadow = true;
+  landingSite.add(mesh);
+}
+
+/* --- ravine with a stream behind the capsule, and a hut beyond it ----- */
+const RAVINE_BASE = GAG_SITE.clone().addScaledVector(LAND_SIDE, 34);
+{
+  const NS = 26, s0 = -95, s1 = 95;
+  const prof = [[-15, 0.0], [-8.5, 0.62], [-3.4, 0.20], [-1.7, 0.02], [1.7, 0.02], [3.4, 0.20],
+                [8.5, 0.62], [15, 0.0]];
+  const pos = [], uv = [], col = [], idx = [];
+  const cOuter = new THREE.Color(0.90, 0.88, 0.78), cCrest = new THREE.Color(0.82, 0.80, 0.66);
+  const cBank = new THREE.Color(0.48, 0.42, 0.32), cDamp = new THREE.Color(0.30, 0.27, 0.22);
+  const waterPos = [], waterUv = [], waterIdx = [];
+  for (let i = 0; i <= NS; i++) {
+    const s = lerp(s0, s1, i / NS);
+    const off = Math.sin(s * 0.028) * 8.0 + Math.sin(s * 0.061 + 1.2) * 2.2;
+    const cx = RAVINE_BASE.x + LAND_FD.x * s + LAND_SIDE.x * off;
+    const cz = RAVINE_BASE.z + LAND_FD.z * s + LAND_SIDE.z * off;
+    for (let k = 0; k < prof.length; k++) {
+      const [d, h] = prof[k];
+      const wx = cx + LAND_SIDE.x * d, wz = cz + LAND_SIDE.z * d;
+      const jag = (fbm2(wx * 0.2 + 5, wz * 0.2 + 1, 2) - 0.5) * 0.16 * (Math.abs(d) < 4 ? 1 : 0.4);
+      pos.push(wx, GROUND_Y + 0.050 + h + jag, wz);
+      uv.push(wx / 20, wz / 20);
+      const wet = Math.max(0, 1 - Math.abs(d) / 3.6);
+      const c = _lc1.copy(cOuter).lerp(cCrest, 1 - wet).lerp(cBank, wet * 0.8).lerp(cDamp, wet * wet * 0.6);
+      col.push(c.r, c.g, c.b);
+    }
+    // stream surface ribbon (2 verts per ring)
+    waterPos.push(cx - LAND_SIDE.x * 1.95, GROUND_Y + 0.095, cz - LAND_SIDE.z * 1.95,
+                  cx + LAND_SIDE.x * 1.95, GROUND_Y + 0.095, cz + LAND_SIDE.z * 1.95);
+    waterUv.push(0, s / 18, 1, s / 18);
+  }
+  const NP = prof.length;
+  for (let i = 0; i < NS; i++) for (let k = 0; k < NP - 1; k++) {
+    const a = i * NP + k, b = a + 1, c = a + NP, d = c + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  for (let i = 0; i < NS; i++) {
+    const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+    waterIdx.push(a, c, b, b, c, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx); geo.computeVertexNormals();
+  const bankMat = new THREE.MeshStandardMaterial({ map: steppeTex, normalMap: landNormTex,
+    normalScale: new THREE.Vector2(0.7, 0.7), roughness: 1, metalness: 0, vertexColors: true,
+    envMapIntensity: 0.0, side: THREE.DoubleSide });
+  bankMat.color.setRGB(1.0, 1.02, 1.15);
+  const banks = new THREE.Mesh(geo, bankMat);
+  banks.castShadow = true; banks.receiveShadow = true;
+  landingSite.add(banks);
+  const wgeo = new THREE.BufferGeometry();
+  wgeo.setAttribute('position', new THREE.Float32BufferAttribute(waterPos, 3));
+  wgeo.setAttribute('uv', new THREE.Float32BufferAttribute(waterUv, 2));
+  wgeo.setIndex(waterIdx); wgeo.computeVertexNormals();
+  const waterMat = new THREE.MeshStandardMaterial({ color: 0x4d6478, roughness: 0.10, metalness: 0.15,
+    envMapIntensity: 1.5 });
+  const water = new THREE.Mesh(wgeo, waterMat);
+  landingSite.add(water);
+}
+/* hut with a pitched roof, fence and a few bare trees beyond the ravine */
+const HUT_POS = RAVINE_BASE.clone().addScaledVector(LAND_FD, 18).addScaledVector(LAND_SIDE, -26);
+{
+  const hut = new THREE.Group();
+  const g = hut;
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x6b5a48, roughness: 0.95 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x4a4640, roughness: 0.9 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x22201d, roughness: 0.9 });
+  const addBox = (w, h, d, x, y, z, mat, ry = 0, rx = 0) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z); m.rotation.set(rx, ry, 0); m.castShadow = true; m.receiveShadow = true;
+    g.add(m); return m;
+  };
+  addBox(7.4, 2.7, 4.2, 0, 1.35, 0, wallMat);
+  // gabled roof as a proper prism with closed gable ends
+  {
+    const W = 4.1, ZH = 2.45, H0 = 2.68, HR = 3.85, X0 = -4.0, X1 = 4.0;
+    const vs = [
+      X0, H0, -ZH,  X0, H0, ZH,  X0, HR, 0,
+      X1, H0, -ZH,  X1, H0, ZH,  X1, HR, 0,
+    ];
+    const g2 = new THREE.BufferGeometry();
+    const roofIdx = [0, 1, 2, 3, 5, 4, 0, 2, 5, 0, 5, 3, 1, 4, 5, 1, 5, 2];
+    const roofGeo = new THREE.BufferGeometry();
+    roofGeo.setAttribute('position', new THREE.Float32BufferAttribute(vs, 3));
+    roofGeo.setIndex(roofIdx);
+    roofGeo.computeVertexNormals();
+    const roofM = new THREE.Mesh(roofGeo, roofMat);
+    roofM.castShadow = true; roofM.receiveShadow = true;
+    g.add(roofM);
+    // gable infill triangles in wall colour
+    for (const sideX of [X0, X1]) {
+      const tg = new THREE.BufferGeometry();
+      tg.setAttribute('position', new THREE.Float32BufferAttribute(
+        [sideX, H0, -ZH, sideX, H0, ZH, sideX, HR, 0], 3));
+      tg.setIndex([0, 1, 2]); tg.computeVertexNormals();
+      const tm = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ color: 0x6b5a48, roughness: 0.95, side: THREE.DoubleSide }));
+      g.add(tm);
+    }
+  }
+  addBox(0.9, 1.9, 0.08, -1.8, 0.98, 2.13, darkMat);
+  addBox(1.1, 0.9, 0.08, 1.5, 1.65, 2.13, darkMat);
+  addBox(0.45, 1.5, 0.45, 1.8, 4.05, 0.5, roofMat);        // stove chimney
+  const y0 = GROUND_Y + terrainH(HUT_POS.x, HUT_POS.z) - 0.02;
+  hut.position.set(HUT_POS.x, y0, HUT_POS.z);
+  hut.rotation.y = 0.55;
+  landingSite.add(hut);
+  // picket fence around the hut plot
+  for (let i = 0; i < 14; i++) {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.95, 0.07), wallMat);
+    const aa = -1.1 + i * 0.24;
+    f.position.set(HUT_POS.x + Math.cos(aa) * 9 + 1.5, GROUND_Y + 0.48, HUT_POS.z + Math.sin(aa) * 7 + 2.0);
+    landingSite.add(f);
+    if (i < 13) {
+      const r = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.05, 2.2), wallMat);
+      const a2 = aa + 0.12;
+      r.position.set(HUT_POS.x + Math.cos(a2) * 9 + 1.5, GROUND_Y + 0.72, HUT_POS.z + Math.sin(a2) * 7 + 2.0);
+      r.rotation.y = -a2 + Math.PI / 2; landingSite.add(r);
+    }
+  }
+  // bare April trees (trunk + a few limbs) clustered by the hut
+  const rnd = rng32(41261);
+  const barkMat = new THREE.MeshStandardMaterial({ color: 0x3b332b, roughness: 0.95 });
+  for (let t = 0; t < 7; t++) {
+    const tx = HUT_POS.x + (rnd() - 0.5) * 22 - 5, tz = HUT_POS.z + (rnd() - 0.5) * 16 + 3;
+    const th = 3.4 + rnd() * 2.2;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.10, th, 6), barkMat);
+    trunk.position.set(tx, GROUND_Y + th / 2, tz); trunk.castShadow = true; landingSite.add(trunk);
+    for (let b = 0; b < 3; b++) {
+      const bl = 0.9 + rnd() * 1.2;
+      const br = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.042, bl, 5), barkMat);
+      const yy = GROUND_Y + th * (0.58 + 0.1 * b);
+      const aa = rnd() * Math.PI * 2, tilt = 0.45 + rnd() * 0.5;
+      br.position.set(tx + Math.cos(aa) * Math.sin(tilt) * bl * 0.45,
+                      yy + Math.cos(tilt) * bl * 0.42, tz + Math.sin(aa) * Math.sin(tilt) * bl * 0.45);
+      br.rotation.set(Math.sin(aa) * tilt, 0, -Math.cos(aa) * tilt);
+      br.castShadow = true; landingSite.add(br);
+    }
+  }
+}
+/* dirt road toward Engels and the distant Volga glint */
+{
+  const roadMap = soilTex.clone(); roadMap.needsUpdate = true; roadMap.repeat.set(60, 1);
+  const roadMat = new THREE.MeshStandardMaterial({ map: roadMap, color: 0xb7a487, roughness: 1 });
+  const roadGeo = new THREE.PlaneGeometry(520, 4.2); roadGeo.rotateX(-Math.PI / 2);
+  const road = new THREE.Mesh(roadGeo, roadMat);
+  const rpos = RAVINE_BASE.clone().addScaledVector(LAND_SIDE, 24).addScaledVector(LAND_FD, 6);
+  road.rotation.y = Math.atan2(-LAND_FD.z, LAND_FD.x);
+  road.position.set(rpos.x, GROUND_Y + 0.065, rpos.z);
+  road.receiveShadow = true;
+  landingSite.add(road);
+  // distant water band (the Volga lies beyond the fields toward Saratov)
+  const volgaGeo = new THREE.PlaneGeometry(900, 140); volgaGeo.rotateX(-Math.PI / 2);
+  const volga = new THREE.Mesh(volgaGeo,
+    new THREE.MeshStandardMaterial({ color: 0x6f8aa2, roughness: 0.16, metalness: 0.15, envMapIntensity: 1.6 }));
+  const vpos = RAVINE_BASE.clone().addScaledVector(LAND_SIDE, 300).addScaledVector(LAND_FD, 40);
+  volga.rotation.y = Math.atan2(-LAND_FD.z, LAND_FD.x);
+  volga.position.set(vpos.x, GROUND_Y + 0.45, vpos.z);
+  landingSite.add(volga);
+}
+/* dry steppe grass tufts (instanced crossed blades with alpha texture) */
+{
+  const c = document.createElement('canvas'); c.width = 64; c.height = 64;
+  const g = c.getContext('2d');
+  g.clearRect(0, 0, 64, 64);
+  const rnd = rng32(90210);
+  for (let i = 0; i < 26; i++) {
+    const x0 = 6 + rnd() * 52, lean = (rnd() - 0.5) * 24, h = 26 + rnd() * 32;
+    const shade = 150 + Math.floor(rnd() * 80);
+    g.strokeStyle = `rgba(${shade},${Math.floor(shade * 0.88)},${Math.floor(shade * 0.60)},0.95)`;
+    g.lineWidth = 1.3 + rnd() * 1.5;
+    g.beginPath(); g.moveTo(x0, 64);
+    g.quadraticCurveTo(x0 + lean * 0.4, 64 - h * 0.6, x0 + lean, 64 - h);
+    g.stroke();
+  }
+  const gtex = new THREE.CanvasTexture(c); gtex.colorSpace = THREE.SRGBColorSpace;
+  const plane = new THREE.PlaneGeometry(0.62, 0.50);
+  plane.translate(0, 0.25, 0);
+  const g2 = plane.clone(); g2.rotateY(Math.PI / 2);
+  const merged = new THREE.BufferGeometry();
+  // merge two planes
+  const pa = plane.attributes.position.array, pb = g2.attributes.position.array;
+  const ua = plane.attributes.uv.array, ub = g2.attributes.uv.array;
+  const na = plane.attributes.normal.array, nb = g2.attributes.normal.array;
+  const ia = plane.index.array, ib = g2.index.array;
+  merged.setAttribute('position', new THREE.Float32BufferAttribute([...pa, ...pb], 3));
+  merged.setAttribute('uv', new THREE.Float32BufferAttribute([...ua, ...ub], 2));
+  merged.setAttribute('normal', new THREE.Float32BufferAttribute([...na, ...nb], 3));
+  merged.setIndex([...ia, ...Array.from(ib, (v) => v + pa.length / 3)]);
+  const gm = new THREE.MeshStandardMaterial({ map: gtex, alphaTest: 0.42, side: THREE.DoubleSide,
+    roughness: 1, metalness: 0, color: 0xffffff, envMapIntensity: 0.0 });
+  const N = 950;
+  const inst = new THREE.InstancedMesh(merged, gm, N);
+  const rnd2 = rng32(777);
+  const dummy = new THREE.Object3D();
+  const U = new THREE.Vector3(LAND_FD.x, 0, LAND_FD.z);
+  const V = new THREE.Vector3(LAND_SIDE.x, 0, LAND_SIDE.z);
+  let n = 0, guard = 0;
+  const colr = new THREE.Color();
+  while (n < N && guard < N * 8) {
+    guard++;
+    const u = (rnd2() - 0.5) * 150, v = (rnd2() - 0.5) * 150;
+    const wx = LAND_CENTER.x + U.x * u + V.x * v, wz = LAND_CENTER.z + U.z * u + V.z * v;
+    const du = wx - GAG_SITE.x, dz = wz - GAG_SITE.z;
+    const lu = du * U.x + dz * U.z, lv = du * V.x + dz * V.z;
+    if (lu * lu / (PLOW_RA * PLOW_RA) + lv * lv / (PLOW_RB * PLOW_RB) < 1.12) continue;
+    if (Math.hypot(wx - LAND_SITE.x, wz - LAND_SITE.z) < 3.5) continue;
+    if (Math.hypot(wx - GAG_SITE.x, wz - GAG_SITE.z) < 3.2) continue;
+    const ds = (wx - RAVINE_BASE.x) * LAND_SIDE.x + (wz - RAVINE_BASE.z) * LAND_SIDE.z;
+    const along = (wx - RAVINE_BASE.x) * LAND_FD.x + (wz - RAVINE_BASE.z) * LAND_FD.z;
+    if (Math.abs(along) < 96 && Math.abs(ds - (Math.sin(along * 0.028) * 8 + Math.sin(along * 0.061 + 1.2) * 2.2)) < 12) continue;
+    const y = GROUND_Y + 0.045 + terrainH(wx, wz);
+    dummy.position.set(wx, y, wz);
+    dummy.rotation.set(0, rnd2() * Math.PI * 2, 0);
+    const sc = 0.55 + rnd2() * 0.85;
+    dummy.scale.set(sc, sc * (0.8 + rnd2() * 0.5), sc);
+    dummy.updateMatrix();
+    inst.setMatrixAt(n, dummy.matrix);
+    const tone = 0.72 + rnd2() * 0.4;
+    colr.setRGB(tone * 1.02, tone * 0.96, tone * 0.80);
+    inst.setColorAt(n, colr);
+    n++;
+  }
+  inst.count = n;
+  inst.instanceMatrix.needsUpdate = true;
+  if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+  inst.frustumCulled = false;
+  landingSite.add(inst);
+}
+
 
 const dayTex = texLoader.load(TEX + 'earth_day.jpg'); dayTex.colorSpace = THREE.SRGBColorSpace;
 const nightTex = texLoader.load(TEX + 'earth_night.jpg'); nightTex.colorSpace = THREE.SRGBColorSpace;
@@ -1152,6 +1417,7 @@ earthGroup.add(atmoMesh);
 const rocket = new THREE.Group();          // gltf.scene gets added here
 orbitPivot.add(rocket);
 const parts = {};
+const craftMats = [];              // SA/PA materials, charred on re-entry
 let capsule = null, saModule = null, paModule = null;
 const craftMeshes = new Set();            // SA/PA and all their sub-meshes
 const paMeshes = new Set();               // instrument-module sub-meshes
@@ -1165,6 +1431,9 @@ new GLTFLoader().load(GLB, (gltf) => {
        not go black at grazing angles in the orbital view */
     if ((o.name === 'Vostok_SA' || o.name === 'Vostok_PA') && o.material) {
       o.material.metalness = 0.5; o.material.roughness = 0.42;
+      if (!craftMats.some((c) => c.m === o.material)) {
+        craftMats.push({ m: o.material, color: o.material.color.clone() });
+      }
     }
     parts[o.name] = o;
   });
@@ -1177,13 +1446,23 @@ new GLTFLoader().load(GLB, (gltf) => {
   paModule = gltf.scene.getObjectByName('Vostok_PA');
   if (capsule) capsule.traverse((o) => { if (o.isMesh) craftMeshes.add(o); });
   if (paModule) paModule.traverse((o) => { if (o.isMesh) paMeshes.add(o); });
-  /* Every jettisoned part drifts along its OWN radial direction, measured
-     from its baked geometry. */
+  /* Every strap-on drifts along its own radial direction.  The strap-on
+     and its fin share the BOOSTER's centre as pivot so the pair rotates as
+     one rigid body about the booster's middle, flaring nose-outward into
+     the Korolev cross. */
+  const boostCenters = {};
+  for (let i = 1; i <= 4; i++) {
+    const b = parts['Booster_' + i];
+    if (!b || !b.geometry) continue;
+    if (!b.geometry.boundingBox) b.geometry.computeBoundingBox();
+    boostCenters[i] = b.geometry.boundingBox.getCenter(new THREE.Vector3());
+  }
   for (const name in SEP) {
-    const o = parts[name];
-    if (!o || SEP[name].kind !== 'booster' || !o.geometry) continue;
-    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-    const c = o.geometry.boundingBox.getCenter(new THREE.Vector3());
+    if (SEP[name].kind !== 'booster') continue;
+    const idx = parseInt(name.split('_')[1], 10);
+    const c = boostCenters[idx];
+    if (!c) continue;
+    SEP[name].c = c.clone();
     SEP[name].ang = Math.atan2(c.z, c.x);
   }
   rocket.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
@@ -1417,13 +1696,28 @@ bleFlame.visible = false;
 exhaust.add(bleFlame);
 
 function puffTexture() {
+  /* multi-lobe billow: sunlit warm billows upper-left, cooler shaded
+     underside lower-right, so sprites read as clouds rather than discs */
   const s = 128, c = document.createElement('canvas'); c.width = c.height = s;
   const g = c.getContext('2d');
-  const rg = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
-  rg.addColorStop(0, 'rgba(255,255,255,1)');
-  rg.addColorStop(0.45, 'rgba(255,255,255,.55)');
-  rg.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = rg; g.fillRect(0, 0, s, s);
+  const lobes = [
+    [64, 62, 46, 1.0], [46, 54, 34, 0.9], [82, 56, 34, 0.9], [60, 84, 34, 0.72],
+    [84, 82, 26, 0.62], [40, 78, 24, 0.62], [64, 40, 26, 0.8],
+  ];
+  for (const [x, y, r, a] of lobes) {
+    const rg = g.createRadialGradient(x, y, r * 0.05, x, y, r);
+    rg.addColorStop(0, `rgba(255,255,255,${0.88 * a})`);
+    rg.addColorStop(0.55, `rgba(250,250,248,${0.42 * a})`);
+    rg.addColorStop(1, 'rgba(245,245,243,0)');
+    g.fillStyle = rg; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+  }
+  g.globalCompositeOperation = 'source-atop';
+  const sh = g.createLinearGradient(24, 18, 108, 122);
+  sh.addColorStop(0, 'rgba(255,252,244,0.38)');
+  sh.addColorStop(0.5, 'rgba(255,255,255,0)');
+  sh.addColorStop(1, 'rgba(86,104,134,0.66)');
+  g.fillStyle = sh; g.fillRect(0, 0, s, s);
+  g.globalCompositeOperation = 'source-over';
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
@@ -1453,6 +1747,18 @@ sepLight.position.set(0, -4.5, 0);
 exhaust.add(sepLight);
 glow.renderOrder = 22;
 exhaust.add(glow);
+/* flame-trench mouth glow + two flickering lights that rake the pad,
+   block, gantry trusses and apron while the engines are at full thrust */
+const mouthGlowMat = new THREE.SpriteMaterial({
+  map: puffTex, transparent: true, depthWrite: false, depthTest: true,
+  blending: THREE.AdditiveBlending, color: new THREE.Color(1.0, 0.42, 0.12), opacity: 0,
+});
+const mouthGlow = new THREE.Sprite(mouthGlowMat);
+mouthGlow.visible = false; mouthGlow.renderOrder = 22;
+scene.add(mouthGlow);
+const padLightA = new THREE.PointLight(0xffb066, 0, 190, 2);
+const padLightB = new THREE.PointLight(0xffcf9a, 0, 150, 2);
+scene.add(padLightA, padLightB);
 /* staging flashes: one sharp pulse of vapour and pyrotechnic light at each
    separation - the "crown" of the Korolev cross at strap-on release, the
    shroud's jettison charge, and the core letting go. Posed in the vehicle
@@ -1505,49 +1811,113 @@ plasmaGlow.visible = false;
 scene.add(plasmaGlow);
 const plasmaLight = new THREE.PointLight(0xff8840, 0, 300, 2);
 scene.add(plasmaLight);
-/* the main canopy: Vostok's dome was ~24 m across, so ~12 units radius at
-   pad scale. Radial orange/white gores on a canvas texture. */
-function chuteTexture() {
+/* --- parachutes ------------------------------------------------------- *
+ * The descent module came down under a WHITE canopy (Gagarin saw "a white
+ * parachute and next to it a black, charred ball").  Gagarin's own PS-6415
+ * system was ORANGE; the main canopy opened almost immediately after
+ * ejection and the reserve canopy also deployed a little later, so he
+ * landed under two canopies. */
+function chuteTexture(orange) {
   const c = document.createElement('canvas'); c.width = 512; c.height = 64;
   const g = c.getContext('2d');
   for (let i = 0; i < 16; i++) {
-    g.fillStyle = i % 2 ? '#e8662a' : '#f2ede4';
+    g.fillStyle = orange ? (i % 2 ? '#de5a18' : '#efe9dd') : (i % 2 ? '#e4e0d6' : '#f5f2eb');
     g.fillRect(i * 32, 0, 32, 64);
   }
+  g.strokeStyle = 'rgba(70,60,50,0.24)'; g.lineWidth = 1.6;
+  for (let i = 0; i <= 16; i++) { g.beginPath(); g.moveTo(i * 32, 0); g.lineTo(i * 32, 64); g.stroke(); }
+  const sg = g.createLinearGradient(0, 0, 0, 64);
+  sg.addColorStop(0, 'rgba(40,35,30,0.14)'); sg.addColorStop(0.5, 'rgba(255,255,255,0)');
+  sg.addColorStop(1, 'rgba(40,35,30,0.20)');
+  g.fillStyle = sg; g.fillRect(0, 0, 512, 64);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = THREE.RepeatWrapping;
   return t;
 }
-function makeChute(scale) {
+function makeChute(radius, orange, linesN, lineLen) {
   const g = new THREE.Group();
-  const dome = new THREE.Mesh(
-    new THREE.SphereGeometry(13 * scale, 28, 12, 0, Math.PI * 2, 0, Math.PI * 0.42),
-    new THREE.MeshStandardMaterial({
-      map: chuteTexture(), side: THREE.DoubleSide, roughness: 0.9, metalness: 0,
-      transparent: true,
-    })
-  );
-  dome.position.y = -13 * scale * Math.cos(Math.PI * 0.42);   // rim at group y=0
+  const capAng = Math.PI * 0.40;
+  const geo = new THREE.SphereGeometry(radius, 44, 14, 0, Math.PI * 2, 0, capAng);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+    const ang = Math.atan2(z, x), r = Math.hypot(x, z);
+    const f = r / (radius * Math.sin(capAng));
+    // scalloped rim between the gores + slight gore billow
+    const sc = 1 + 0.020 * Math.cos(ang * linesN) * f * f + 0.010 * Math.cos(ang * linesN * 0.5) * f;
+    pos.setXYZ(i, x * sc, y + radius * 0.035 * Math.cos(ang * linesN) * f * f, z * sc);
+  }
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    map: chuteTexture(orange), side: THREE.DoubleSide, roughness: 0.93, metalness: 0,
+    transparent: true, envMapIntensity: 0.35,
+  });
+  const rimOffset = radius * Math.cos(capAng);
+  const dome = new THREE.Mesh(geo, mat);
+  // group origin = riser / harness attachment at y = 0; fabric rim sits lineLen above it
+  dome.position.y = lineLen - rimOffset;
+  dome.castShadow = true;
   g.add(dome);
-  const rimR = 13 * scale * Math.sin(Math.PI * 0.42);
+  const apexY = radius * (1 - Math.cos(capAng));
+  const rimR = radius * Math.sin(capAng);
   const linePts = [];
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2;
-    linePts.push(Math.cos(a) * rimR, 0, Math.sin(a) * rimR, 0, -9.5 * scale, 0);
+  for (let i = 0; i < linesN; i++) {
+    const a = (i / linesN) * Math.PI * 2;
+    const rr = 0.22;
+    linePts.push(Math.cos(a) * rimR * 0.985, lineLen, Math.sin(a) * rimR * 0.985,
+                 Math.cos(a) * rr, 0, Math.sin(a) * rr);
   }
   const lineGeo = new THREE.BufferGeometry();
   lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(linePts), 3));
   const lines = new THREE.LineSegments(lineGeo,
-    new THREE.LineBasicMaterial({ color: 0xd8d4cc, transparent: true }));
+    new THREE.LineBasicMaterial({ color: orange ? 0xd9c9b4 : 0xd0cdc5, transparent: true }));
   g.add(lines);
-  g.userData = { dome, lines };
+  g.userData = { dome, lines, apexY, rimR, lineLen, rimOffset, basePos: pos.array.slice(), draped: false };
   g.visible = false;
   scene.add(g);
   return g;
 }
-const chute = makeChute(1);        // the capsule's main canopy
-const gagChute = makeChute(0.5);   // Gagarin's personal parachute
+const chute = makeChute(12.0, false, 18, 11.0);       // SA: white main canopy
+const gagChute = makeChute(4.2, true, 16, 3.9);        // Gagarin's orange main canopy
+const gagReserve = makeChute(2.8, true, 14, 8.4);      // reserve canopy rides high above the main one
+
+/* Deflating canopy: the dome is squashed almost flat while radial folds
+   spread outward through the cloth, so a landed parachute lies as a
+   wrinkled heap of fabric on the steppe instead of a standing balloon.
+   collapse = 0 restores the inflated canopy (needed when seeking back). */
+function drapeCanopy(group, collapse, seed) {
+  const ud = group.userData;
+  const pos = ud.dome.geometry.attributes.position;
+  if (collapse <= 0.002) {
+    if (ud.draped) {
+      pos.array.set(ud.basePos); pos.needsUpdate = true;
+      ud.dome.geometry.computeVertexNormals(); ud.draped = false;
+    }
+    return;
+  }
+  ud.draped = true;
+  const base = ud.basePos, c = collapse;
+  const ro = ud.rimOffset;
+  const rmax = ud.rimR, rscale = 1 / Math.max(0.5, rmax * 0.16);
+  for (let i = 0; i < pos.count; i++) {
+    const x = base[i * 3], yr = base[i * 3 + 1] - ro, z = base[i * 3 + 2];
+    const r = Math.hypot(x, z), ang = Math.atan2(z, x), f = r / rmax;
+    // radial wrinkles (irregular, modest) + flattened crown + a soft bunched
+    // mound of fabric; the rim settles onto the soil
+    const wr = 1 + c * f * (0.085 * Math.sin(ang * 5 + seed) +
+                            0.050 * Math.sin(ang * 9 + seed * 2.1) +
+                            0.035 * Math.sin(ang * 13 + seed * 0.7));
+    const mound = 0.42 * Math.pow(Math.max(0, 1 - f * 0.95), 1.6);
+    let yf = yr * (1 - 0.90 * c);
+    yf += c * (mound +
+               0.11 * Math.sin(ang * 4 + r * rscale * 2.1 + seed) * f +
+               0.07 * Math.sin(x * 0.75 + seed * 1.3) * Math.cos(z * 0.70 - seed * 0.8) * f);
+    pos.setXYZ(i, x * wr * (1 + 0.04 * c), ro + Math.max(0.004, yf), z * wr * (1 - 0.07 * c));
+  }
+  pos.needsUpdate = true;
+  ud.dome.geometry.computeVertexNormals();
+}
 
 /* soft contact shadows make the final ground contact readable - without
    them the capsule and Gagarin can look as if they hover over the steppe
@@ -1575,16 +1945,59 @@ function contactShadow(size) {
 const capsuleShadow = contactShadow(1);
 const gagShadow = contactShadow(1);
 capsuleShadow.visible = gagShadow.visible = false;
-/* the cosmonaut himself, built with MakeHuman - loaded once, hidden until
-   the ejection at ~7 km */
+/* the cosmonaut himself: Gagarin in his SK-1 suit (tools/build_cosmonaut.py) */
 let cosmonaut = null;
 new GLTFLoader().load('./assets/gagarin.glb', (g) => {
   cosmonaut = g.scene;
   cosmonaut.visible = false;
-  cosmonaut.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
+  cosmonaut.traverse((o) => {
+    if (!o.isMesh) return;
+    o.frustumCulled = false;
+    o.castShadow = true;
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of mats) {
+      if (!m) continue;
+      if (m.isMeshStandardMaterial) m.envMapIntensity = 0.55;
+      const mn = m.name || '';
+      if (mn.indexOf('Visor') >= 0) {
+        m.transparent = true; m.opacity = 0.62; m.depthWrite = false;
+        m.envMapIntensity = 1.5; m.roughness = 0.06;
+      } else if (mn.indexOf('Mirror') >= 0) {
+        m.envMapIntensity = 1.6;
+      }
+    }
+  });
   scene.add(cosmonaut);
 }, undefined, (err) => showErr('cosmonaut: ' + err));
-const SMOKE_N = 90;
+
+/* ejection seat with its small stabilising drogue: Gagarin left the SA in
+   the seat at ~7 km and the seat dropped away at ~4 km, leaving him under
+   the main canopy (his report, 13 April 1961) */
+const ejectSeat = new THREE.Group();
+{
+  const gm = new THREE.MeshStandardMaterial({ color: 0x39473b, roughness: 0.72, metalness: 0.2 });
+  const dm = new THREE.MeshStandardMaterial({ color: 0x1c1e20, roughness: 0.8, metalness: 0.3 });
+  const addB = (w, h, d, x, y, z, mat) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z); m.castShadow = true; ejectSeat.add(m); return m;
+  };
+  addB(0.50, 0.72, 0.08, 0, 0.46, -0.26, gm);       // back
+  addB(0.28, 0.20, 0.10, 0, 0.82, -0.29, dm);       // headrest
+  addB(0.06, 0.62, 0.07, -0.26, 0.34, -0.22, dm);
+  addB(0.06, 0.62, 0.07, 0.26, 0.34, -0.22, dm);
+  ejectSeat.visible = false;
+  scene.add(ejectSeat);
+}
+const seatChute = makeChute(1.05, false, 10, 1.7);
+function gagAltAt(t) { return 7 * (1 - sstep(T_EJECT, T_GAG_TOUCH, t)); }
+function tAtGagAlt(km) {
+  let lo = T_EJECT, hi = T_GAG_TOUCH;
+  for (let i = 0; i < 32; i++) { const mid = (lo + hi) / 2; if (gagAltAt(mid) > km) lo = mid; else hi = mid; }
+  return (lo + hi) / 2;
+}
+const T_SEAT_SEP = tAtGagAlt(4.0);
+const T_RESERVE = tAtGagAlt(3.1);
+const SMOKE_N = 170;
 const smoke = [];
 for (let i = 0; i < SMOKE_N; i++) {
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -1593,9 +2006,23 @@ for (let i = 0; i < SMOKE_N; i++) {
   }));
   sp.visible = false;
   scene.add(sp);
-  smoke.push({ sp, age: 1e9, life: 1, vx: 0, vy: 0, vz: 0, s0: 1, s1: 1 });
+  smoke.push({ sp, age: 1e9, life: 1, vx: 0, vy: 0, vz: 0, s0: 1, s1: 1, alpha: 1 });
 }
 let smokeCursor = 0;
+/* pre-launch LOX boil-off: a few slow vapour wisps around the stack while
+   the vehicle is still fuelled and standing on the pad */
+const VAPOR_N = 24;
+const vapor = [];
+for (let i = 0; i < VAPOR_N; i++) {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: puffTex, transparent: true, depthWrite: false, opacity: 0,
+    color: new THREE.Color(0xe6f0ff),
+  }));
+  sp.visible = false; scene.add(sp);
+  vapor.push({ sp, seed: Math.random(), ang: Math.random() * Math.PI * 2,
+               y: 8 + Math.random() * 20, r: 2.6 + Math.random() * 1.4,
+               s: 1.5 + Math.random() * 1.8 });
+}
 /* ==================================================================== *
  *  plume particles: the turbulent sheath around the shader core
  *
@@ -1765,9 +2192,9 @@ function updatePlume(dt, thr, boThr, bleThr, wide, entry) {
  * ==================================================================== */
 // [t, camOffsetFromRocketBase, targetOffsetFromRocketBase]
 const CAM_OFF = [
-  [0.000, [-62, 17, 104], [0, 15, 0]],
-  [0.055, [-56, 18, 94], [0, 16, 0]],
-  [0.115, [-53, 17, 86], [0, 17, 0]],
+  [0.000, [-60, 15, 110], [0, 16.5, 0]],
+  [0.055, [-56, 16, 98], [0, 16.5, 0]],
+  [0.115, [-52, 16, 86], [0, 17, 0]],
   [0.200, [-50, 16, 80], [0, 17, 0]],
   [0.320, [-42, 13, 72], [0, 17, 0]],
   [0.420, [-38, 12, 64], [0, 16, 0]],
@@ -1777,6 +2204,9 @@ const CAM_OFF = [
 const CAP_LOCAL_Y = 35.115;  // 3KA centre in the rocket frame (32.84..37.39)
 const camPos = new THREE.Vector3(), camTgt = new THREE.Vector3();
 const _veh = new THREE.Vector3(), _cwp = new THREE.Vector3(), _qa = new THREE.Quaternion();
+const _qSep = new THREE.Quaternion(), _qRoll = new THREE.Quaternion();
+const _qCanA = new THREE.Quaternion(), _qCanB = new THREE.Quaternion();
+const _sepOff = new THREE.Vector3(), _vSep = new THREE.Vector3(), _upSep = new THREE.Vector3(0, 1, 0);
 const _ax = new THREE.Vector3(), _fw = new THREE.Vector3();
 const exhOrigin = new THREE.Vector3();
 const AXIS_X = new THREE.Vector3(1, 0, 0), UP = new THREE.Vector3(0, 1, 0);
@@ -1788,6 +2218,9 @@ const _qb = new THREE.Quaternion(), _qc = new THREE.Quaternion();
 const _qAtt = new THREE.Quaternion();
 const _landPos = new THREE.Vector3(), _landNext = new THREE.Vector3();
 const _landAxis = new THREE.Vector3(), _entryDir = new THREE.Vector3(), _lc = new THREE.Vector3();
+const _landFwdAxis = new THREE.Vector3(), _tipAxis = new THREE.Vector3();
+const _qw = new THREE.Quaternion(), _qTip = new THREE.Quaternion();
+const _cOff = new THREE.Vector3(), _cOffNew = new THREE.Vector3(), _rocketWorld = new THREE.Vector3();
 
 /* Camera handover to the orbital chase. Starting at insertion (T_ORBIT)
  * rather than at spacecraft separation: the orbit pose is thousands of
@@ -1990,6 +2423,9 @@ const tmp = new THREE.Vector3();
 let smokeAcc = 0;
 let dustFired = false;             // one-shot dust burst at touchdown
 let NOW = 0;                      // shader clock for the exhaust flow
+let shadowHalf = 0, shadowX = 0, shadowZ = 0;   // sun shadow frustum focus
+let gagDustFired = false;
+const _charCol = new THREE.Color(0.075, 0.065, 0.058);
 
 /* ---- exhaust smoke simulation -------------------------------------- *
  * Kept separate from applyTimeline so it can be stepped independently:
@@ -2007,38 +2443,78 @@ function throttleAt(t) {
 
 function updateSmoke(t, dt, dark) {
   if (ready && throttleAt(t) > 0.03) {
-    /* Puffs are born at the vehicle's own base, so on the pad they billow
-       across the deck and once it is climbing they trail behind it instead
-       of hanging over the launch site. They shrink and tighten with height
-       so the plume never swallows the rocket. */
     const base = exhOrigin;
     /* the trail is keyed to the claimed ALTITUDE: it tightens hard as the
        air thins and stops being produced above ~65 km, so it never reads
        as a bright cloud hanging in space */
     const hi = keyframe(t, ALT_KM);
     const thin = lerp(1, 0.10, sstep(12, 55, hi));
-    const rate = lerp(70, 0, sstep(30, 65, hi));
-    smokeAcc += rate * dt;
-    while (smokeAcc >= 1) {
-      smokeAcc -= 1;
-      const spread = lerp(6, 22, sstep(0.12, 0.3, t)) * thin;
-      const ang = Math.random() * Math.PI * 2;
-      const rad = spread * (0.35 + Math.random() * 0.75);
-      const p = smoke[smokeCursor];
-      smokeCursor = (smokeCursor + 1) % SMOKE_N;
-      p.age = 0; p.life = lerp(3.2, 7, sstep(0.1, 0.3, t));
-      p.sp.position.copy(base);
-      p.sp.position.x += Math.cos(ang) * rad;
-      p.sp.position.y += 0.5 + Math.random() * 3.5;
-      p.sp.position.z += Math.sin(ang) * rad;
-      p.vx = Math.cos(ang) * lerp(2, 9, sstep(0.1, 0.3, t)) * thin;
-      p.vz = Math.sin(ang) * lerp(2, 9, sstep(0.1, 0.3, t)) * thin;
-      p.vy = lerp(2, 7, sstep(0.1, 0.32, t)) * thin;
-      p.s0 = lerp(3, 9, sstep(0.1, 0.3, t)) * thin;
-      p.s1 = p.s0 * (5 + Math.random() * 4);
-      p.sp.material.color.setRGB(0.90, 0.89, 0.87);   // exhaust grey (the
-      p.sp.visible = true;                            // touchdown dust reuses
-                                                      // the pool in tan)
+    const wh = worldAlt(t);
+    const nearPad = 1 - sstep(9, 24, wh);
+    if (nearPad > 0.05) {
+      /* On and just above the pad the exhaust does not fall as a tidy
+         column: it is caught by the flame pit and deflector and driven out
+         of the trench mouth as a rolling, ground-hugging cloud, with steam
+         boiling up around the deck and the base of the stack. */
+      smokeAcc += 86 * dt;
+      while (smokeAcc >= 1) {
+        smokeAcc -= 1;
+        const p = smoke[smokeCursor];
+        smokeCursor = (smokeCursor + 1) % SMOKE_N;
+        p.age = 0;
+        if (Math.random() < 0.64) {
+          p.life = 5.2 + Math.random() * 4.2;
+          p.sp.position.set((Math.random() * 2 - 1) * 9.0,
+                            -13.0 + Math.random() * 8.0,
+                            21.5 + Math.random() * 5.0);
+          p.vx = (Math.random() * 2 - 1) * 5.0 + p.sp.position.x * 0.25;
+          p.vy = 3.6 + Math.random() * 5.2;
+          p.vz = 5.0 + Math.random() * 8.5;
+          p.s0 = 6.5 + Math.random() * 4.5;
+          p.s1 = p.s0 * (3.6 + Math.random() * 2.8);
+          p.sp.material.color.setRGB(0.95, 0.94, 0.92);
+        } else {
+          p.life = 4.2 + Math.random() * 3.6;
+          const ang = Math.random() * Math.PI * 2;
+          const rad = 4.0 + Math.random() * 10.0;
+          p.sp.position.set(Math.cos(ang) * rad, -3.0 + Math.random() * 7.0,
+                            3.0 + Math.sin(ang) * rad * 0.8 + Math.random() * 12.0);
+          p.vx = Math.cos(ang) * (2.5 + Math.random() * 4.0);
+          p.vz = Math.sin(ang) * (2.5 + Math.random() * 4.0) + 2.5;
+          p.vy = 3.4 + Math.random() * 4.2;
+          p.s0 = 5.0 + Math.random() * 4.0;
+          p.s1 = p.s0 * (3.4 + Math.random() * 2.8);
+          p.sp.material.color.setRGB(0.97, 0.95, 0.92);
+        }
+        p.alpha = 1;
+        p.sp.visible = true;
+      }
+    } else {
+      /* in flight: puffs are born at the vehicle's own base and trail behind
+         it, shrinking and tightening with height */
+      const rate = lerp(70, 0, sstep(30, 65, hi));
+      smokeAcc += rate * dt;
+      while (smokeAcc >= 1) {
+        smokeAcc -= 1;
+        const spread = lerp(4, 16, sstep(0.12, 0.3, t)) * thin;
+        const ang = Math.random() * Math.PI * 2;
+        const rad = spread * (0.35 + Math.random() * 0.75);
+        const p = smoke[smokeCursor];
+        smokeCursor = (smokeCursor + 1) % SMOKE_N;
+        p.age = 0; p.life = lerp(3.2, 7, sstep(0.1, 0.3, t));
+        p.sp.position.copy(base);
+        p.sp.position.x += Math.cos(ang) * rad;
+        p.sp.position.y += 0.5 + Math.random() * 3.5;
+        p.sp.position.z += Math.sin(ang) * rad;
+        p.vx = Math.cos(ang) * lerp(2, 9, sstep(0.1, 0.3, t)) * thin;
+        p.vz = Math.sin(ang) * lerp(2, 9, sstep(0.1, 0.3, t)) * thin;
+        p.vy = lerp(2, 7, sstep(0.1, 0.32, t)) * thin;
+        p.s0 = lerp(3, 9, sstep(0.1, 0.3, t)) * thin;
+        p.s1 = p.s0 * (5 + Math.random() * 4);
+        p.sp.material.color.setRGB(0.90, 0.89, 0.87);
+        p.alpha = 1;
+        p.sp.visible = true;
+      }
     }
   }
   for (const p of smoke) {
@@ -2048,13 +2524,13 @@ function updateSmoke(t, dt, dark) {
     p.sp.position.x += p.vx * dt;
     p.sp.position.y += p.vy * dt;
     p.sp.position.z += p.vz * dt;
-    const damp = Math.pow(0.985, dt * 60);
+    const damp = Math.pow(0.982, dt * 60);
     p.vy *= damp; p.vx *= damp; p.vz *= damp;
     const s = lerp(p.s0, p.s1, k);
     p.sp.scale.setScalar(s);
     /* the trail fades out fast once the air does, so it does not read as a
        bright cloud hanging around at 90 km */
-    p.sp.material.opacity = Math.sin(Math.PI * Math.min(1, k * 1.02)) * 0.75 * (1 - dark * 0.97);
+    p.sp.material.opacity = Math.sin(Math.PI * Math.min(1, k * 1.02)) * 0.62 * p.alpha * (1 - dark * 0.97);
   }
 }
 
@@ -2079,15 +2555,18 @@ function applyTimeline(t, dt) {
   /* --- sky / light --- */
   skyUni.uDark.value = dark;
   starsMat.uniforms.uOpacity.value = Math.pow(dark, 1.4) * 0.95;
-  hemi.intensity = lerp(0.55, 0.02, dark);
-  scene.environmentIntensity = lerp(0.30, 0.12, dark);
-  sun.intensity = lerp(3.1, 3.6, dark);
+  hemi.intensity = lerp(0.42, 0.025, dark);
+  scene.environmentIntensity = lerp(0.45, 0.14, dark);
+  sun.intensity = lerp(3.2, 3.6, dark);
 
   /* --- horizon haze --- */
   const fogAmt = (1 - sstep(10, 55, keyframe(t, ALT_KM))) * (1 - sstep(0.66, 0.74, t));
-  scene.fog.near = lerp(320, 2e7, 1 - fogAmt);
-  scene.fog.far = lerp(9000, 4e7, 1 - fogAmt);
-  scene.fog.color.setRGB(lerp(0.81, 0.02, dark), lerp(0.89, 0.02, dark), lerp(0.95, 0.04, dark));
+  scene.fog.near = lerp(260, 2e7, 1 - fogAmt);
+  scene.fog.far = lerp(4600, 4e7, 1 - fogAmt);
+  /* haze colour written in linear space so it lands on the sky shader's
+     horizon value after tone-mapping + sRGB encode */
+  scene.fog.color.setRGB(lerp(0.448, 0.02, dark), lerp(0.638, 0.02, dark), lerp(0.870, 0.04, dark));
+
 
   /* --- ground + pad --- */
   /* The flat ground plane is replaced by the real Earth at T_REVEAL_A, but
@@ -2096,7 +2575,14 @@ function applyTimeline(t, dt) {
      globe's fade-in so the two cross-fade instead of blinking. */
   const gFade = 1 - sstep(40, 75, keyframe(t, ALT_KM));
   groundMat.opacity = gFade;
-  groundMat.transparent = true;
+  /* opaque while it is the solid steppe (so depth ordering is exact); it
+     only joins the transparent pass for the high-altitude cross-fade */
+  const gTrans = gFade < 0.995;
+  if (groundMat.transparent !== gTrans) { groundMat.transparent = gTrans; groundMat.needsUpdate = true; }
+  /* when fading out at altitude it must neither draw nor write depth, or
+     it would occlude the Earth and stars behind it */
+  ground.visible = gFade > 0.002;
+  groundMat.depthWrite = !gTrans;
   /* the ground below falls away into darkness as the air thins - by strap-on
      separation (47 km) it must read as a dim, hazy plain, not noon steppe */
   const gDark = 1 - 0.85 * sstep(12, 50, keyframe(t, ALT_KM));
@@ -2106,17 +2592,26 @@ function applyTimeline(t, dt) {
      climbed rather than by a cut-off. It goes once the steppe it stands on is
      gone. */
   pad.visible = gFade > 0.02;
+  landingSite.visible = gFade > 0.02;
 
-  /* The vehicle is held down until it actually rises: the four support
-     arms clamp through the ignition sequence, then withdraw OUTWARD about
-     their hinges in the instant of lift-off - the clamp end swings away
-     from the rocket and comes to rest outboard, its pad still a good
-     hand's-breadth above the deck - while the tower's umbilical arms pull
-     back during engine spool-up, before the vehicle moves. */
-  const swRetract = sstep(T_IGNITE - 0.02, T_IGNITE + 0.008, t);
-  const retract = sstep(T_LIFT - 0.008, T_LIFT + 0.014, t);
-  for (const { g } of holdArms) g.rotation.x = -2.1 * retract;
-  for (const sw of swingArms) sw.rotation.y = 2.0 * swRetract;
+  /* --- pad mechanics ---
+   * Two service-truss gantry halves enclose the stack at T-10 s, then fold
+   * down to horizontal on their deck hinges during the countdown; the two
+   * cable/fuelling masts lean away last; the four counterweighted "tulip"
+   * arms hold the rocket at its waist through ignition and peel outward
+   * under their counterweights the moment the stack starts to rise. */
+  const gK = sstep(0.004, T_IGNITE - 0.018, t);
+  const gEase = gK * gK * (3 - 2 * gK);
+  padRotate(padAnim.gantryL, [0, 0, 1], 0.64 * gEase);
+  padRotate(padAnim.gantryR, [0, 0, 1], -0.64 * gEase);
+  const mK = sstep(T_IGNITE - 0.034, T_IGNITE - 0.006, t);
+  const mEase = mK * mK * (3 - 2 * mK);
+  for (const m of [padAnim.mastL, padAnim.mastR]) {
+    if (m) padRotate(m, m.userData.axis, -1.12 * mEase);
+  }
+  const tuK = sstep(T_LIFT - 0.012, T_LIFT + 0.020, t);
+  const tuEase = tuK * tuK * (3 - 2 * tuK);
+  for (const o of padAnim.tulips) padRotate(o, o.userData.axis, -0.60 * tuEase);
 
   /* --- earth --- */
   /* The globe turns solid soon after the reveal starts: it is daylight for
@@ -2205,10 +2700,73 @@ function applyTimeline(t, dt) {
     _qc.copy(orbitPivot.quaternion).multiply(_qb.setFromAxisAngle(AXIS_X, pitch));
     _qc.slerp(_qAtt, attBlend);
     rocket.quaternion.copy(_qb.copy(orbitPivot.quaternion).invert().multiply(_qc));
+    /* after touchdown the SA toppled onto its side and lay there charred
+       (the recovery team found the sphere beside a ravine slope); roll it
+       about its own centre so it settles on the steppe rather than sinking */
+    const tipK = sstep(T_TOUCH + 0.002, T_TOUCH + 0.015, t);
+    if (tipK > 0.001) {
+      _tipAxis.set(LAND_FD.x, 0, LAND_FD.z);
+      _qTip.setFromAxisAngle(_tipAxis, 1.12 * tipK);
+      _qw.copy(orbitPivot.quaternion).multiply(rocket.quaternion);
+      _cOff.set(0, 1.10, 0).applyQuaternion(_qw);
+      _qw.premultiply(_qTip);
+      _cOffNew.set(0, 1.10, 0).applyQuaternion(_qw);
+      _rocketWorld.copy(vehPos).add(_cOff).sub(_cOffNew);
+      _qa.copy(orbitPivot.quaternion).invert();
+      rocket.quaternion.copy(_qa).multiply(_qw);
+      rocket.position.copy(_rocketWorld).sub(earthGroup.position).applyQuaternion(_qa);
+    }
+    /* charring of the heat shield / SA surface during entry */
+    const charK = sstep(70, 28, altKm) * sstep(T_ENTRY - 0.004, T_ENTRY + 0.02, t);
+    if (charK > 0.001) {
+      for (const c of craftMats) {
+        c.m.color.copy(c.color).lerp(_charCol, charK);
+        c.m.roughness = lerp(0.42, 0.86, charK);
+        c.m.metalness = lerp(0.5, 0.18, charK);
+      }
+    } else {
+      for (const c of craftMats) {
+        c.m.color.copy(c.color); c.m.roughness = 0.42; c.m.metalness = 0.5;
+      }
+    }
     /* the capsule IS the vehicle by now - the camera targets vehPos */
     if (landBlend > 0.5) capWorld.copy(vehPos);
   } else {
     _landAxis.set(0, -1, 0);
+    const charK0 = sstep(70, 28, altKm) * sstep(T_ENTRY - 0.004, T_ENTRY + 0.02, t);
+    for (const c of craftMats) {
+      c.m.color.copy(c.color).lerp(_charCol, charK0);
+      c.m.roughness = lerp(0.42, 0.86, charK0);
+      c.m.metalness = lerp(0.5, 0.18, charK0);
+    }
+  }
+
+  /* --- sun shadow frustum: tight around the pad for launch, then it
+     follows the capsule / Gagarin across the landing site --- */
+  if (t < T_RETRO - 0.01) {
+    if (shadowHalf !== 92) {
+      shadowHalf = 92; shadowX = 0; shadowZ = 0;
+      sun.target.position.set(0, 0, 0);
+      sun.target.updateMatrixWorld();
+      sun.position.copy(sun.target.position).addScaledVector(SUNLIGHT_DIR, 280);
+      const sc = sun.shadow.camera;
+      sc.left = -92; sc.right = 92; sc.top = 92; sc.bottom = -92;
+      sc.updateProjectionMatrix();
+    }
+  } else {
+    const withGag = t > T_GAG_CHUTE;
+    const sfx = withGag ? (vehPos.x + GAG_SITE.x) * 0.5 : vehPos.x;
+    const sfz = withGag ? (vehPos.z + GAG_SITE.z) * 0.5 : vehPos.z;
+    const sfh = withGag ? 46 : 42;
+    if (sfh !== shadowHalf || Math.abs(sfx - shadowX) + Math.abs(sfz - shadowZ) > 2.5) {
+      shadowHalf = sfh; shadowX = sfx; shadowZ = sfz;
+      sun.target.position.set(sfx, -BLOCK_H, sfz);
+      sun.target.updateMatrixWorld();
+      sun.position.copy(sun.target.position).addScaledVector(SUNLIGHT_DIR, 280);
+      const sc = sun.shadow.camera;
+      sc.left = -sfh; sc.right = sfh; sc.top = sfh; sc.bottom = -sfh;
+      sc.updateProjectionMatrix();
+    }
   }
 
   /* --- instrument module separation at 10:35 -------------------------- *
@@ -2224,59 +2782,85 @@ function applyTimeline(t, dt) {
     paModule.rotation.set(1.15 * paSep, 0.45 * paSep, 0.55 * paSep);
   }
 
-  /* --- staging --- */
+  /* --- staging ---
+   * Every separated piece keeps its own momentum: after the pyrotechnic
+   * kick it goes on drifting/tumbling behind the accelerating rocket (in
+   * the rocket's frame it recedes along -Y, falling away into the wake).
+   * Nothing simply pops out of existence; a piece is only hidden once it
+   * is hundreds of metres behind and too small to see. */
   for (const name in SEP) {
     const o = parts[name];
     if (!o) continue;
     const s = SEP[name];
-    const k = sstep(s.t0, s.t0 + 0.10, t);
+    const dt = Math.max(0, t - s.t0);
+    if (dt <= 0) { s.gone = false; }
     if (s.kind === 'booster') {
-      /* Korolev cross: each strap-on (with its fin) keeps its baked pose
-         until release, then tips away about its own tangential axis while
-         drifting radially outward and falling behind - the four of them
-         bloom into the cross Gagarin's Vzor would have seen */
+      /* Korolev cross: pyrotechnics shove each strap-on outward nose-first;
+         it pivots about its own centre, then drifts radially and falls
+         further and further behind the core, slowly tumbling */
+      const kb = clamp(dt / 0.085, 0, 1);
+      const e = 1 - (1 - kb) * (1 - kb);
+      const after = Math.max(0, dt - 0.085);
       const ca = Math.cos(s.ang), sa = Math.sin(s.ang);
-      o.position.set(ca * 46 * k, -36 * k * k, sa * 46 * k);
-      _sepTip.set(-sa, 0, ca);
-      o.quaternion.setFromAxisAngle(_sepTip, -0.55 * k);
-      o.rotateY(0.3 * k);
+      _sepTip.set(-sa, 0, ca);                           // tangential hinge
+      _qSep.setFromAxisAngle(_sepTip, -(1.42 * e + 0.50 * after));
+      const roll = Math.sin(s.ang * 2.3 + 1.0) * 0.10 * e + 0.30 * after;
+      _qRoll.setFromAxisAngle(_upSep, roll);
+      _qSep.multiply(_qRoll);
+      const fall = 1400 * after + 8200 * after * after;
+      const offR = 24 * e + 20 * after;
+      _sepOff.set(ca * offR, -9.0 * Math.pow(e, 1.7) - fall, sa * offR);
+      o.quaternion.copy(_qSep);
+      o.position.copy(s.c).add(_sepOff).sub(_vSep.copy(s.c).applyQuaternion(_qSep));
+      s.gone = fall > 440;
     } else if (s.kind === 'core') {
-      o.position.set(0, -70 * k, 0);          // falls away behind the vehicle
-      o.rotation.set(0.4 * k, 0, -0.22 * k);
-    } else if (s.kind === 'fairingL') {
-      /* the shroud's pyrotechnics split it into two petals; each peels
-         sideways and tumbles, it does not slide forward past the nose */
-      o.position.set(30 * k, 16 * k, 3 * k);
-      o.rotation.set(0.3 * k, 0.15 * k, 1.05 * k);
+      /* Block A core + interstage truss: shoved back, then falls away
+         behind the Block-E burn, tumbling slowly as it recedes */
+      const kc = clamp(dt / 0.07, 0, 1);
+      const e = 1 - (1 - kc) * (1 - kc);
+      const fall = 950 * dt + 5200 * dt * dt;
+      o.position.set(0.8 * dt, -24 * e - fall, 0);
+      o.rotation.set(0.42 * e + 1.15 * dt, 0.28 * dt, -0.22 * e - 0.6 * dt);
+      s.gone = fall > 430;
     } else {
-      o.position.set(-30 * k, 16 * k, -3 * k);
-      o.rotation.set(0.3 * k, -0.15 * k, -1.05 * k);
+      /* two shroud petals peel sideways, then keep tumbling and trailing
+         behind the stack */
+      const side = s.kind === 'fairingL' ? 1 : -1;
+      const kf = clamp(dt / 0.05, 0, 1);
+      const e = 1 - (1 - kf) * (1 - kf);
+      const fall = 900 * dt + 5200 * dt * dt;
+      o.position.set(side * (30 * e + 14 * dt), 16 * e - fall, side * (3 * e + 4 * dt));
+      o.rotation.set(0.3 * e + 0.8 * dt, side * (0.15 * e + 0.5 * dt), side * (1.05 * e + 1.9 * dt));
+      s.gone = fall > 430;
     }
   }
-  /* Spacecraft separation at T+688 s: the capsule snaps onto the orbit
-     point, and the SPENT UPPER STAGE stays in view - it keeps its shape
-     relative to the capsule, recedes behind it, slowly tips over and
-     leaves the frame as the chase camera pulls away. (It used to vanish
-     instantly at separation.) */
-  const stageBack = 6.0 * sstep(T_SEP, T_SEP + 0.15, t);
-  const stageTip = 0.22 * sstep(T_SEP, T_SEP + 0.15, t);
+  /* Spacecraft separation at T+688 s: Block E stays in view and keeps
+     receding behind the capsule (slow tumble), turning into a distant
+     tumbling speck rather than vanishing at a fixed instant */
+  const dtSep = Math.max(0, t - T_SEP);
+  const beK = clamp(dtSep / 0.02, 0, 1);
+  const beE = 1 - (1 - beK) * (1 - beK);
+  const blockEBack = 6.0 * beE + 60 * dtSep + 600 * dtSep * dtSep;
   for (const name of ['BlockE_Stage3']) {
     const o = parts[name];
     if (!o) continue;
-    o.position.y = capLocal - stageBack;   // rides the capsule's snap shift,
-    o.rotation.x = stageTip;               // then falls behind and tumbles
+    o.position.y = capLocal - blockEBack;
+    o.rotation.set(0.22 * beE + 1.6 * dtSep, 0.7 * dtSep, 0.4 * dtSep);
   }
-  const stageNames = ['BlockE_Stage3'];
   const inOrbit = t >= T_SEP;
+  const blockEGone = dtSep > 0 && blockEBack > 58;
   for (const name in parts) {
     const o = parts[name];
     /* the SA and PA are the spacecraft: they must survive every staging
        purge.  The PA itself is hidden once it has tumbled clear. */
     if (paMeshes.has(o)) { o.visible = t < T_PA_SEP + 0.040; continue; }
     if (craftMeshes.has(o)) { o.visible = true; continue; }
-    if (inOrbit) { o.visible = stageNames.indexOf(name) >= 0 && t < T_SEP + 0.15; continue; }
+    if (inOrbit) {
+      o.visible = name === 'BlockE_Stage3' && !blockEGone;
+      continue;
+    }
     const s = SEP[name];
-    o.visible = !(s && t > s.t0 + 0.075);
+    o.visible = !(s && s.gone);
   }
 
   /* --- exhaust --- */
@@ -2303,8 +2887,14 @@ function applyTimeline(t, dt) {
   /* while the strap-ons burn the core plume stays slim between them and
      opens to full width the moment they drop */
   const coreSlim = 1 - 0.45 * (1 - sstep(T_BOOST_SEP - 0.01, T_BOOST_SEP + 0.02, t));
-  flame.scale.set(fs * bloom * coreSlim * 1.12, fs, fs * bloom * coreSlim * 1.12);
-  flameCore.scale.set(fs * (1 + wide * 0.8) * 1.06, fs, fs * (1 + wide * 0.8) * 1.06);
+  /* near the pad the plume is swallowed by the flame pit: shorten it so it
+     does not punch through the deflector, and let the trench-mouth glow
+     carry the light out of the opening */
+  const padClamp = lerp(0.58, 1.0, sstep(3, 36, h));
+  flame.scale.set(fs * bloom * coreSlim * 1.12, fs * padClamp, fs * bloom * coreSlim * 1.12);
+  flameCore.scale.set(fs * (1 + wide * 0.8) * 1.06,
+                      fs * lerp(0.82, 1.0, sstep(2, 20, h)),
+                      fs * (1 + wide * 0.8) * 1.06);
   for (const m of [flameMat, coreMat, boosterMat, verMat, bleMat]) {
     m.uniforms.uWide.value = wide;
     m.uniforms.uTime.value = NOW;
@@ -2316,8 +2906,39 @@ function applyTimeline(t, dt) {
   /* the strap-on jets die the instant their boosters separate at T+119 s */
   const boThr = throttle * (1 - sstep(T_BOOST_SEP - 0.004, T_BOOST_SEP + 0.006, t));
   boosterMat.uniforms.uT.value = boThr;
-  for (const m of boosterFlames) m.visible = boThr > 0.02;
+  const boPadY = lerp(0.90, 1.0, sstep(2, 26, h));
+  for (const m of boosterFlames) { m.visible = boThr > 0.02; m.scale.y = boPadY; }
   for (const m of vernierFlames) m.visible = throttle > 0.02;
+  /* flame-trench glow + warm flickering light bathing pad, tower and smoke */
+  const padGlow = throttle * (1 - sstep(14, 58, h)) * (1 - dark);
+  if (padGlow > 0.01) {
+    const flick = 0.80 + 0.20 * Math.sin(NOW * 29.0) * Math.sin(NOW * 13.3 + 0.7);
+    const kg = sstep(T_IGNITE, T_IGNITE + 0.012, t);
+    mouthGlow.visible = true;
+    mouthGlow.position.set(0, -12.0, 23.0);
+    mouthGlow.scale.setScalar(lerp(3.2, 5.2, kg) * (1 + 0.25 * sstep(T_LIFT, T_LIFT + 0.03, t)));
+    mouthGlowMat.opacity = padGlow * flick * 0.55;
+    padLightA.position.set(0, -10.5, 25.0);
+    padLightA.intensity = padGlow * flick * 1700;
+    padLightB.position.set(0, 4.5, 7.0);
+    padLightB.intensity = padGlow * flick * 700;
+  } else if (mouthGlow.visible) {
+    mouthGlow.visible = false; mouthGlowMat.opacity = 0;
+    padLightA.intensity = 0; padLightB.intensity = 0;
+  }
+  /* pre-launch LOX boil-off wisps around the stack */
+  const vapK = (1 - sstep(T_IGNITE - 0.004, T_IGNITE + 0.012, t)) * (1 - dark);
+  for (const v of vapor) {
+    if (vapK < 0.01) { if (v.sp.visible) v.sp.visible = false; continue; }
+    const ph = (NOW * 0.16 + v.seed) % 1;
+    const aa = v.ang + ph * 0.55;
+    const rr = v.r + ph * 2.6;
+    v.sp.visible = true;
+    v.sp.position.set(Math.cos(aa) * rr, v.y - ph * 7.0 + Math.sin(ph * 6 + v.seed * 9) * 0.3,
+                      Math.sin(aa) * rr);
+    v.sp.scale.setScalar(v.s + ph * 4.5);
+    v.sp.material.opacity = Math.sin(Math.PI * ph) * 0.20 * vapK;
+  }
   /* the Block-E burn: hot-staged from T+294 s to cutoff at insertion,
      blooming hard in the near-vacuum above 145 km */
   const bleThr = sstep(T_BLE_IGN, T_BLE_IGN + 0.018, t) *
@@ -2380,64 +3001,140 @@ function applyTimeline(t, dt) {
   } else {
     plasmaLight.intensity = 0;
   }
-  /* the main canopy: reefed open over a moment, swaying gently, collapsing
-     beside the capsule after touchdown and fading as the mission ends */
+  /* the capsule's white canopy: reefed open over a moment, swaying gently;
+     after touchdown it collapses and lies as a heap of white cloth beside
+     the capsule (the descent module and its canopy are still there in the
+     final tableau) */
   const chuteK = sstep(T_CHUTE, T_CHUTE + 0.008, t);
-  const chuteGone = sstep(T_TOUCH, T_TOUCH + 0.010, t);
-  chute.visible = chuteK > 0.005 && chuteGone < 1;
+  const capCollapse = sstep(T_TOUCH - 0.0005, T_TOUCH + 0.008, t);
+  chute.visible = chuteK > 0.005;
   if (chute.visible) {
+    const ud = chute.userData;
     const swayA = 1 - sstep(T_TOUCH - 0.006, T_TOUCH, t);
-    const collapse = sstep(T_TOUCH, T_TOUCH + 0.010, t);
-    const sway = Math.sin(NOW * 0.9) * 0.10 * swayA;
-    chute.position.set(
-      vehPos.x + sway * 8 + collapse * 20,
-      lerp(vehPos.y + 11.8, -BLOCK_H + 0.5, collapse),
-      vehPos.z + sway * 4 + collapse * 12);
-    chute.scale.set(lerp(0.25, 1, chuteK),
-                    lerp(0.5, 1, chuteK) * (1 - collapse * 0.65),
-                    lerp(0.25, 1, chuteK));
-    chute.rotation.z = sway;
-    chute.rotation.x = Math.sin(NOW * 0.7 + 1) * 0.08 * swayA;
-    const op = 1 - chuteGone;
-    chute.userData.dome.material.opacity = op;
-    chute.userData.lines.material.opacity = op;
+    const sway = Math.sin(NOW * 0.9) * 0.070 * swayA;
+    const cLow = Math.pow(capCollapse, 0.55);
+    const colX = vehPos.x + (-13.0 * LAND_SIDE.x + 8.0 * LAND_FD.x);
+    const colZ = vehPos.z + (-13.0 * LAND_SIDE.z + 8.0 * LAND_FD.z);
+    // riser sits on top of the SA; lines stay attached through the descent
+    chute.position.set(lerp(vehPos.x, colX, cLow), lerp(vehPos.y + 2.38, -BLOCK_H + 0.05, cLow),
+                       lerp(vehPos.z, colZ, cLow));
+    chute.rotation.set(Math.sin(NOW * 0.7 + 1) * 0.055 * swayA - capCollapse * 0.10,
+                       capCollapse * 0.85,
+                       sway + capCollapse * 0.14);
+    chute.scale.set(lerp(0.25, 1, chuteK) * (1 + 0.04 * capCollapse),
+                    lerp(0.35, 1, chuteK),
+                    lerp(0.25, 1, chuteK) * (1 - 0.06 * capCollapse));
+    ud.dome.position.y = -ud.rimOffset + ud.lineLen * (1 - capCollapse);
+    ud.lines.scale.y = 1 - capCollapse;
+    drapeCanopy(chute, capCollapse, 0.7);
+    ud.dome.material.opacity = 1;
+    ud.lines.material.opacity = 0.90 * (1 - sstep(0.02, 0.45, capCollapse));
   }
-  /* --- Gagarin's own descent: he ejected at ~7 km, free-fell while the
-     capsule's canopy opened, then came down beside it under his personal
-     parachute --- */
+  /* --- Gagarin's own descent: ejected at ~7 km in the seat, hangs upright
+     under his orange canopies with a gentle pendulum sway, lands feet-first
+     on the ploughed field and stays on his feet facing the capsule --- */
   const gagK = sstep(T_EJECT, T_EJECT + 0.006, t);
   const gagTouchK = sstep(T_GAG_TOUCH, T_GAG_TOUCH + 0.006, t);
+  const airborneK = 1 - sstep(T_GAG_TOUCH - 0.002, T_GAG_TOUCH + 0.004, t);
   if (cosmonaut) {
     cosmonaut.visible = gagK > 0.01;
     if (cosmonaut.visible) {
       gagPose(t, _landPos);
       cosmonaut.position.copy(_landPos);
-      /* supine under the canopy, then on his feet facing the capsule */
       const yaw = Math.atan2(vehPos.x - _landPos.x, vehPos.z - _landPos.z);
       _qa.setFromAxisAngle(UP, yaw);
-      _qb.setFromAxisAngle(AXIS_X, -(1 - gagTouchK) * 0.95);
-      cosmonaut.quaternion.copy(_qa).multiply(_qb);
+      const swA = 0.85 * airborneK;
+      _qb.setFromAxisAngle(AXIS_X, Math.sin(NOW * 1.35) * 0.055 * swA);
+      _qc.setFromAxisAngle(_landFwdAxis.set(LAND_FD.x, 0, LAND_FD.z),
+                           Math.sin(NOW * 1.12 + 1.3) * 0.085 * swA);
+      cosmonaut.quaternion.copy(_qc).multiply(_qa).multiply(_qb);
     }
   }
-  /* his personal parachute streams a little after the capsule's opens */
-  const gagChuteK = sstep(T_GAG_CHUTE, T_GAG_CHUTE + 0.0015, t);
-  const gagChuteGone = sstep(T_GAG_TOUCH, T_GAG_TOUCH + 0.008, t);
-  gagChute.visible = gagChuteK > 0.005 && gagChuteGone < 1 && gagK > 0.01;
+  /* his orange main canopy (PS-6415): lines converge on his harness; the
+     whole canopy swings like a pendulum from the riser and, after touchdown,
+     collapses into a soft heap of cloth beside him */
+  const gagChuteK = sstep(T_GAG_CHUTE, T_GAG_CHUTE + 0.003, t);
+  const gagCollapse = sstep(T_GAG_TOUCH - 0.0010, T_GAG_TOUCH + 0.0065, t);
+  gagChute.visible = gagChuteK > 0.005 && gagK > 0.01;
   if (gagChute.visible && cosmonaut) {
-    const swayA = 1 - gagTouchK;
-    const collapse = gagTouchK;
-    const sway = Math.sin(NOW * 0.85 + 2) * 0.10 * swayA;
-    gagChute.position.set(
-      cosmonaut.position.x + sway * 6 + collapse * 7,
-      lerp(cosmonaut.position.y + 6.05, -BLOCK_H + 0.4, collapse),
-      cosmonaut.position.z + sway * 3 + collapse * 4);
-    gagChute.scale.set(lerp(0.25, 1, gagChuteK),
-                       lerp(0.5, 1, gagChuteK) * (1 - collapse * 0.65),
-                       lerp(0.25, 1, gagChuteK));
-    gagChute.rotation.z = sway;
-    const op = 1 - gagChuteGone;
-    gagChute.userData.dome.material.opacity = op;
-    gagChute.userData.lines.material.opacity = op;
+    const ud = gagChute.userData, gp = cosmonaut.position;
+    const cLow = Math.pow(gagCollapse, 0.55);
+    const tiltV = Math.sin(NOW * 1.12 + 2) * 0.060 * airborneK + gagCollapse * 0.14;
+    const tiltD = Math.sin(NOW * 0.85 + 0.4) * 0.040 * airborneK - gagCollapse * 0.08;
+    _qCanA.setFromAxisAngle(LAND_VIEW_H, tiltV);
+    _qCanB.setFromAxisAngle(LAND_VPERP, tiltD);
+    gagChute.quaternion.copy(_qCanA).multiply(_qCanB);
+    if (gagCollapse > 0) {
+      _qCanB.setFromAxisAngle(UP, gagCollapse * 0.65);
+      gagChute.quaternion.premultiply(_qCanB);
+    }
+    const colX = gp.x + (-4.8 * LAND_SIDE.x + 0.8 * LAND_FD.x);
+    const colZ = gp.z + (-4.8 * LAND_SIDE.z + 0.8 * LAND_FD.z);
+    gagChute.position.set(lerp(gp.x, colX, cLow), lerp(gp.y + 1.48, -BLOCK_H + 0.055, cLow),
+                          lerp(gp.z, colZ, cLow));
+    gagChute.scale.set(lerp(0.28, 1, gagChuteK) * (1 + 0.04 * gagCollapse),
+                       lerp(0.35, 1, gagChuteK),
+                       lerp(0.28, 1, gagChuteK) * (1 - 0.06 * gagCollapse));
+    ud.dome.position.y = -ud.rimOffset + ud.lineLen * (1 - gagCollapse);
+    ud.lines.scale.y = 1 - gagCollapse;
+    drapeCanopy(gagChute, gagCollapse, 1.9);
+    ud.dome.material.opacity = 1;
+    ud.lines.material.opacity = 0.85 * (1 - sstep(0.02, 0.38, gagCollapse));
+  }
+  /* his reserve canopy: deployed lower down (he landed under two); lines
+     also converge on his harness, and it leans to the opposite side so both
+     orange canopies read clearly */
+  const resK = sstep(T_RESERVE, T_RESERVE + 0.004, t);
+  const resCollapse = sstep(T_GAG_TOUCH - 0.0005, T_GAG_TOUCH + 0.0070, t);
+  gagReserve.visible = resK > 0.005 && gagK > 0.01 && !!cosmonaut;
+  if (gagReserve.visible && cosmonaut) {
+    const ud = gagReserve.userData, gp = cosmonaut.position;
+    const cLow = Math.pow(resCollapse, 0.55);
+    const lean = 0.26 * resK + Math.sin(NOW * 1.0 + 0.8) * 0.040 * airborneK * resK;
+    _qCanA.setFromAxisAngle(LAND_VIEW_H, -lean + resCollapse * 0.22);
+    _qCanB.setFromAxisAngle(LAND_VPERP, 0.04 + Math.sin(NOW * 0.8 + 2.1) * 0.03 * airborneK);
+    gagReserve.quaternion.copy(_qCanA).multiply(_qCanB);
+    if (resCollapse > 0) {
+      _qCanB.setFromAxisAngle(UP, resCollapse * 1.2);
+      gagReserve.quaternion.premultiply(_qCanB);
+    }
+    const colX = gp.x + (1.6 * LAND_SIDE.x - 3.6 * LAND_FD.x);
+    const colZ = gp.z + (1.6 * LAND_SIDE.z - 3.6 * LAND_FD.z);
+    gagReserve.position.set(lerp(gp.x, colX, cLow), lerp(gp.y + 1.42, -BLOCK_H + 0.05, cLow),
+                            lerp(gp.z, colZ, cLow));
+    gagReserve.scale.set(lerp(0.20, 1, resK) * (1 + 0.04 * resCollapse),
+                         lerp(0.35, 1, resK),
+                         lerp(0.20, 1, resK) * (1 - 0.06 * resCollapse));
+    ud.dome.position.y = -ud.rimOffset + ud.lineLen * (1 - resCollapse);
+    ud.lines.scale.y = 1 - resCollapse;
+    drapeCanopy(gagReserve, resCollapse, 3.4);
+    ud.dome.material.opacity = 1;
+    ud.lines.material.opacity = 0.85 * (1 - sstep(0.02, 0.38, resCollapse));
+  }
+  /* ejection seat + drogue: falls away at about 4 km (T_SEAT_SEP) */
+  if (cosmonaut && cosmonaut.visible && t > T_EJECT && t < T_SEAT_SEP + 0.012) {
+    const seated = 1 - sstep(T_SEAT_SEP - 0.001, T_SEAT_SEP + 0.002, t);
+    const fall = sstep(T_SEAT_SEP, T_SEAT_SEP + 0.012, t);
+    const gp = cosmonaut.position;
+    ejectSeat.visible = true;
+    ejectSeat.quaternion.copy(cosmonaut.quaternion);
+    ejectSeat.position.set(
+      gp.x + LAND_FD.x * fall * 5.0,
+      gp.y + 0.22 - fall * (5.0 + 30.0 * fall),
+      gp.z + LAND_FD.z * fall * 5.0);
+    ejectSeat.rotateX(fall * 0.9);
+    seatChute.visible = seated > 0.04;
+    if (seatChute.visible) {
+      seatChute.position.set(ejectSeat.position.x + LAND_FD.x * 0.55,
+                             ejectSeat.position.y + 1.15,
+                             ejectSeat.position.z + LAND_FD.z * 0.55);
+      seatChute.scale.setScalar(lerp(0.35, 1, sstep(T_EJECT, T_EJECT + 0.004, t)));
+      seatChute.userData.dome.material.opacity = 0.95 * seated;
+      seatChute.userData.lines.material.opacity = 0.85 * seated;
+      seatChute.rotation.z = Math.sin(NOW * 2.1) * 0.05;
+    }
+  } else if (ejectSeat.visible) {
+    ejectSeat.visible = false; seatChute.visible = false;
   }
   /* contact shadows: fade in as the capsule and Gagarin approach the
      steppe, then sit under them at touchdown */
@@ -2453,8 +3150,8 @@ function applyTimeline(t, dt) {
   gagShadow.visible = !!(cosmonaut && cosmonaut.visible);
   if (gagShadow.visible) {
     gagShadow.position.set(cosmonaut.position.x, -BLOCK_H + 0.09, cosmonaut.position.z);
-    gagShadow.scale.setScalar(1.5);
-    gagShadow.material.opacity = clamp(1 - gagH / 10) * 0.48;
+    gagShadow.scale.setScalar(2.1);
+    gagShadow.material.opacity = clamp(1 - gagH / 10) * 0.55;
   }
   /* touchdown: one burst of steppe dust, reusing the smoke pool */
   if (t < T_TOUCH) dustFired = false;
@@ -2463,13 +3160,33 @@ function applyTimeline(t, dt) {
     for (let n = 0; n < 18; n++) {
       const p = smoke[n];
       const ang = Math.random() * Math.PI * 2;
-      p.age = 0; p.life = 2.5 + Math.random() * 2;
-      p.sp.position.set(vehPos.x + Math.cos(ang) * 1.5, vehPos.y, vehPos.z + Math.sin(ang) * 1.5);
-      p.vx = Math.cos(ang) * (3 + Math.random() * 5);
-      p.vz = Math.sin(ang) * (3 + Math.random() * 5);
-      p.vy = 1.5 + Math.random() * 2;
-      p.s0 = 2; p.s1 = 10 + Math.random() * 8;
-      p.sp.material.color.setRGB(0.72, 0.62, 0.48);
+      p.age = 0; p.life = 1.4 + Math.random() * 1.4;
+      p.sp.position.set(vehPos.x + Math.cos(ang) * 1.2, vehPos.y + 0.1, vehPos.z + Math.sin(ang) * 1.2);
+      p.vx = Math.cos(ang) * (1.6 + Math.random() * 2.6);
+      p.vz = Math.sin(ang) * (1.6 + Math.random() * 2.6);
+      p.vy = 0.6 + Math.random() * 1.2;
+      p.s0 = 0.8; p.s1 = 3.2 + Math.random() * 2.4;
+      p.alpha = 0.42;
+      p.sp.material.color.setRGB(0.68, 0.60, 0.48);
+      p.sp.visible = true;
+    }
+  }
+  /* Gagarin's boots land in the soft ploughed soil with a small dust burst */
+  if (t < T_GAG_TOUCH) gagDustFired = false;
+  else if (!gagDustFired && cosmonaut) {
+    gagDustFired = true;
+    for (let n = 0; n < 10; n++) {
+      const p = smoke[(30 + n) % SMOKE_N];
+      const ang = Math.random() * Math.PI * 2;
+      p.age = 0; p.life = 1.0 + Math.random() * 1.0;
+      p.sp.position.set(cosmonaut.position.x + Math.cos(ang) * 0.28, cosmonaut.position.y + 0.08,
+                        cosmonaut.position.z + Math.sin(ang) * 0.28);
+      p.vx = Math.cos(ang) * (0.8 + Math.random() * 1.4);
+      p.vz = Math.sin(ang) * (0.8 + Math.random() * 1.4);
+      p.vy = 0.30 + Math.random() * 0.7;
+      p.s0 = 0.25; p.s1 = 1.1 + Math.random() * 0.8;
+      p.alpha = 0.40;
+      p.sp.material.color.setRGB(0.55, 0.47, 0.37);
       p.sp.visible = true;
     }
   }
@@ -2489,14 +3206,11 @@ function applyTimeline(t, dt) {
        lifting the target to frame the canopy once it is out */
     const camLand = sstep(T_RETRO - 0.015, T_RETRO + 0.008, t);
     if (camLand > 0) {
+      const aspectFix = Math.max(1, 0.95 / camera.aspect);
       /* when the canopy is out the camera must sit far back and nearly
          level, or the dome fills the frame */
-      const chuteVis = sstep(T_GAG_CHUTE - 0.004, T_GAG_CHUTE + 0.01, t) *
+      const chuteVis = sstep(T_CHUTE - 0.004, T_CHUTE + 0.01, t) *
                        (1 - sstep(T_TOUCH, T_TOUCH + 0.010, t));
-      /* In portrait the horizontal FOV is only ~20 deg, so the default
-         stand-off would leave the capsule/Gagarin pair outside the frame.
-         Pull the landing camera back by the inverse of the aspect ratio. */
-      const aspectFix = Math.max(1, 0.95 / camera.aspect);
       const dist = (10 + 2.0 * capScaleNow) * lerp(1.6, 1.0, sstep(T_RETRO, T_CHUTE, t)) *
                    lerp(1, 2.4, chuteVis) * aspectFix;
       const ang = 0.8 + sstep(T_RETRO, T_TOUCH, t) * 1.2;   // slow arc around it
@@ -2506,26 +3220,59 @@ function applyTimeline(t, dt) {
          gone; lift the aim point so the sphere is not framed low */
       const tgtUp = 7 * chuteVis + 1.1;
       camTgt.lerp(_b.copy(vehPos).add(_c.set(0, tgtUp, 0)), camLand);
-      /* once Gagarin is down, widen onto the midpoint between him and the
-         capsule so the final frame holds both */
-      const duoK = sstep(T_EJECT, T_EJECT + 0.004, t);
-      if (duoK > 0 && cosmonaut && cosmonaut.visible) {
-        _d.copy(vehPos).add(_c.set(0, 1.1, 0))
-          .add(_f.copy(cosmonaut.position).add(_c.set(0, 0.9, 0)))
-          .multiplyScalar(0.5);
+
+      /* once Gagarin is under his canopies, follow HIM down: a close
+         three-quarter view holding the figure, both orange canopies and
+         the ploughed field (the SK-1 model is the star of this beat) */
+      const gagCamK = (cosmonaut && cosmonaut.visible)
+        ? sstep(T_GAG_CHUTE - 0.003, T_GAG_CHUTE + 0.007, t) : 0;
+      if (gagCamK > 0.001) {
+        const gg = cosmonaut.position;
+        const nearG = sstep(T_GAG_TOUCH - 0.010, T_GAG_TOUCH + 0.0005, t);
+        const midUp = lerp(4.95, 1.70, nearG);
+        const gDist = 22.5 * aspectFix * lerp(1.0, 0.46, nearG);
+        // fixed world view azimuth: sun over the camera's left shoulder
+        _d.set(LAND_VIEW.x, 0.21, LAND_VIEW.z).normalize();
+        _e.copy(_d).applyAxisAngle(UP, 0.14 * sstep(T_GAG_CHUTE, T_GAG_TOUCH, t));
+        // keep the canopies and Gagarin right of the mission panel
+        const sh = 2.6 * (1 - 0.50 * nearG);
+        _f.set(gg.x + LAND_VPERP.x * sh, gg.y + midUp, gg.z + LAND_VPERP.z * sh);
+        _lc.copy(_e).multiplyScalar(gDist);
+        camPos.lerp(_a.copy(_f).add(_lc), gagCamK);
+        camTgt.lerp(_f, gagCamK);
+      }
+      /* at the very end hold both landings in one frame: Gagarin in the
+         foreground with the charred SA 16 m behind him, seen across the
+         sunlit steppe */
+      const duoK = (cosmonaut && cosmonaut.visible)
+        ? sstep(T_GAG_TOUCH - 0.007, T_GAG_TOUCH + 0.0008, t) : 0;
+      if (duoK > 0.001) {
+        _e.set(-LAND_SIDE.z, 0, LAND_SIDE.x);           // perpendicular to the pair
+        if (_e.x * -0.50 + _e.z * 0.84 < 0) _e.multiplyScalar(-1);
+        _d.set(cosmonaut.position.x - LAND_SIDE.x * (LAND_SEP * 0.5 + 0.4),
+               -BLOCK_H + 1.10,
+               cosmonaut.position.z - LAND_SIDE.z * (LAND_SEP * 0.5 + 0.4));
+        _f.set(_d.x + _e.x * 18.0 * aspectFix, -BLOCK_H + 4.0 * aspectFix,
+               _d.z + _e.z * 18.0 * aspectFix);
+        camPos.lerp(_f, duoK);
         camTgt.lerp(_d, duoK);
-        const duoDist = Math.max(dist, _f.copy(vehPos).add(_c.set(0, 1.1, 0))
-          .distanceTo(_g.copy(cosmonaut.position).add(_c.set(0, 0.9, 0))) * 1.7 * aspectFix);
-        _lc.set(Math.sin(ang) * duoDist, duoDist * 0.30, Math.cos(ang) * duoDist);
-        camPos.lerp(_e.copy(_d).add(_lc), duoK);
       }
     }
-    /* a short jolt as the pyrotechnics fire */
+    /* a short jolt as the pyrotechnics fire, plus the shudder of ignition
+       and the first seconds of lift-off */
     const shake = sstep(T_SEP - 0.003, T_SEP, t) * (1 - sstep(T_SEP + 0.006, T_SEP + 0.06, t));
     if (shake > 0) {
       const s = shake * 1.4;
       camPos.x += (Math.random() - 0.5) * s;
       camPos.y += (Math.random() - 0.5) * s;
+      camPos.z += (Math.random() - 0.5) * s;
+    }
+    const liftShake = sstep(T_IGNITE, T_IGNITE + 0.012, t) *
+                      (1 - sstep(T_LIFT + 0.004, T_LIFT + 0.052, t));
+    if (liftShake > 0) {
+      const s = liftShake * 0.95;
+      camPos.x += (Math.random() - 0.5) * s;
+      camPos.y += (Math.random() - 0.5) * s * 0.7;
       camPos.z += (Math.random() - 0.5) * s;
     }
     camera.position.copy(camPos);

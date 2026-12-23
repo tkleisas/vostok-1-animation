@@ -1,203 +1,865 @@
-"""Generate a Vostok-era cosmonaut with MakeHuman (MPFB), dress it in an
-SK-1-style orange suit with a white helmet, export to GLB.
+"""Generate Yuri Gagarin in his Zvezda SK-1 pressure suit with MakeHuman
+(MPFB) + procedural Blender modelling, export to assets/gagarin.glb.
 
-The figure is used at pad scale (1 unit = 1 m), so silhouette and colours
-matter more than fine detail: orange pressure suit, white helmet with a
-smoked visor, life-support backpack. Face skin is kept through the visor.
+Run:
+    blender --background --factory-startup --python tools/build_cosmonaut.py
+
+Research-driven details (see README):
+  * Gagarin was 1.57 m; the final figure is 1.58 m from boot sole to helmet
+    crown (the museum suit measures 158 x 50 x 38 cm).
+  * Bright orange nylon/Lavsan coverall, bulky and soft (not a fitted suit),
+    with ribbed soft-joint bellows at the knees and elbows and cloth folds.
+  * Rigid non-removable white helmet with a large smoked double visor and
+    the red "СССР" hand-painted above it just before launch.
+  * Grey/white parachute harness webbing, chest ventilator connector with
+    hoses, forearm mirror, orange gloves with leather palms and wrist
+    bearings, tall black leather boots, inflatable neck collar.
+Textures (fabric / leather normal maps) are embedded in the GLB.
 """
-import bpy, math
+import bpy, bmesh, math, os
+from mathutils import Vector, Matrix, noise
 
-OUT = '/tmp/gagarin.glb'
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEX_SUIT = os.path.join(ROOT, 'assets', 'textures', 'suit')
+OUT = os.path.join(ROOT, 'assets', 'gagarin.glb')
+FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'
 
-bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.preferences.addon_enable(module='bl_ext.blender_org.mpfb')
 
-from bl_ext.blender_org.mpfb.services.humanservice import HumanService
-from bl_ext.blender_org.mpfb.services.targetservice import TargetService
+def clamp(x, a=0.0, b=1.0):
+    return max(a, min(b, x))
 
-# --- base human: male, 27 years old, short and wiry (Gagarin was 1.57 m) --
-macro = TargetService.get_default_macro_info_dict()
-macro['gender'] = 1.0        # male (keys are lowercase - see MPFB docs)
-macro['cupsize'] = 0.0
-macro['age'] = 0.25          # 27 years old
-macro['height'] = 0.47       # Gagarin was short, ~1.57 m
-macro['muscle'] = 0.55
-macro['weight'] = 0.50
 
-human = HumanService.create_human(feet_on_ground=True, scale=0.1,
-                                  macro_detail_dict=macro)
-# take the EVALUATED mesh: macro phenotype (shape keys) AND the helper mask
-# baked in one step - clearing shape keys instead would silently revert the
-# body to the default phenotype, and an unapplied mask exports the helper
-# geometry as a robe over the legs
-dg = bpy.context.evaluated_depsgraph_get()
-eval_mesh = bpy.data.meshes.new_from_object(human.evaluated_get(dg))
-baked = bpy.data.objects.new('Human', eval_mesh)
-baked.matrix_world = human.matrix_world
-bpy.context.scene.collection.objects.link(baked)
-bpy.data.objects.remove(human, do_unlink=True)
-human = baked
-bpy.context.view_layer.update()
+def sstep(e0, e1, x):
+    t = clamp((x - e0) / (e1 - e0))
+    return t * t * (3 - 2 * t)
 
-H = human.dimensions.z
-print('HUMAN height:', round(H, 3), 'verts:', len(human.data.vertices))
 
-# --- materials ------------------------------------------------------------
-def mkmat(name, rgb, metal=0.0, rough=0.7, alpha=1.0):
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    b = m.node_tree.nodes['Principled BSDF']
-    b.inputs['Base Color'].default_value = (*rgb, 1)
-    b.inputs['Metallic'].default_value = metal
-    b.inputs['Roughness'].default_value = rough
-    b.inputs['Alpha'].default_value = alpha
-    if alpha < 1.0:
-        m.surface_render_method = 'DITHERED'
-    return m
+def lerp(a, b, t):
+    return a + (b - a) * t
 
-suitMat   = mkmat('Suit_Orange', (0.88, 0.28, 0.05), 0.0, 0.85)
-skinMat   = mkmat('Skin',        (0.72, 0.52, 0.40), 0.0, 0.55)
-helmetMat = mkmat('Helmet',      (0.92, 0.92, 0.90), 0.15, 0.35)
-visorMat  = mkmat('Visor',       (0.02, 0.03, 0.05), 0.1, 0.3, alpha=0.62)
-gearMat   = mkmat('Gear',        (0.45, 0.46, 0.48), 0.5, 0.5)
 
-# --- suit: orange everywhere except the head ------------------------------
-me = human.data
-me.materials.clear()
-me.materials.append(suitMat)     # index 0
-me.materials.append(skinMat)     # index 1
-neckZ = H * 0.855
-for p in me.polygons:
-    p.material_index = 1 if p.center.z > neckZ else 0
+# ----------------------------------------------------------------- materials
+def make_materials():
+    mats = {}
 
-made = [human]
+    def mk(name, rgb, rough=0.7, metal=0.0, alpha=1.0, nrm=None, ns=1.0):
+        m = bpy.data.materials.new(name)
+        m.use_nodes = True
+        nt = m.node_tree
+        b = nt.nodes['Principled BSDF']
+        b.inputs['Base Color'].default_value = (*rgb, 1.0)
+        b.inputs['Roughness'].default_value = rough
+        b.inputs['Metallic'].default_value = metal
+        b.inputs['Alpha'].default_value = alpha
+        if alpha < 1.0:
+            try:
+                m.surface_render_method = 'BLENDED'
+            except Exception:
+                m.surface_render_method = 'DITHERED'
+            try:
+                m.blend_method = 'BLEND'
+            except Exception:
+                pass
+        if nrm:
+            img = bpy.data.images.load(os.path.join(TEX_SUIT, nrm))
+            img.colorspace_settings.name = 'Non-Color'
+            tex = nt.nodes.new('ShaderNodeTexImage')
+            tex.image = img
+            tex.location = (-620, -180)
+            nmap = nt.nodes.new('ShaderNodeNormalMap')
+            nmap.location = (-300, -180)
+            nmap.inputs['Strength'].default_value = ns
+            nt.links.new(tex.outputs['Color'], nmap.inputs['Color'])
+            nt.links.new(nmap.outputs['Normal'], b.inputs['Normal'])
+        mats[name] = m
+        return m
 
-def uv_sphere(name, loc, r, material, scale=(1, 1, 1)):
-    bpy.ops.mesh.primitive_uv_sphere_add(radius=r, location=loc, segments=28, ring_count=20)
-    o = bpy.context.active_object
-    o.name = name
-    o.scale = scale
-    bpy.ops.object.transform_apply(scale=True)
-    o.data.materials.append(material)
-    for p in o.data.polygons:
-        p.use_smooth = True
-    made.append(o)
-    return o
+    mk('Suit_Orange', (0.74, 0.145, 0.014), 0.74, nrm='fabric_normal.png', ns=0.26)
+    mk('Suit_Dark', (0.58, 0.115, 0.014), 0.78, nrm='fabric_normal.png', ns=0.22)
+    mk('Glove_Orange', (0.72, 0.14, 0.016), 0.74, nrm='fabric_normal.png', ns=0.20)
+    mk('Glove_Leather', (0.135, 0.105, 0.078), 0.55, nrm='leather_normal.png', ns=0.22)
+    mk('Skin', (0.55, 0.36, 0.27), 0.55)
+    mk('Helmet_White', (0.83, 0.83, 0.80), 0.30)
+    mk('Helmet_Frame', (0.56, 0.56, 0.53), 0.42)
+    mk('Visor_Glass', (0.065, 0.058, 0.036), 0.05, 0.0, alpha=0.60)
+    mk('Boot_Leather', (0.026, 0.021, 0.017), 0.40, nrm='leather_normal.png', ns=0.30)
+    mk('Boot_Strap', (0.018, 0.014, 0.012), 0.5)
+    mk('Webbing', (0.58, 0.55, 0.46), 0.90, nrm='fabric_normal.png', ns=0.32)
+    mk('Webbing_Dark', (0.30, 0.29, 0.25), 0.90)
+    mk('Pack', (0.40, 0.39, 0.32), 0.92, nrm='fabric_normal.png', ns=0.28)
+    mk('Metal_Steel', (0.52, 0.53, 0.55), 0.32, 0.90)
+    mk('Rubber_Dark', (0.045, 0.048, 0.055), 0.78)
+    mk('Red_Accent', (0.68, 0.045, 0.028), 0.48)
+    mk('Blue_Accent', (0.05, 0.14, 0.30), 0.52)
+    mk('Mirror', (0.86, 0.89, 0.93), 0.08, 1.0)
+    mk('Headset', (0.075, 0.048, 0.03), 0.62)
+    return mats
 
-def box(name, loc, scale, material):
-    bpy.ops.mesh.primitive_cube_add(size=1, location=loc)
-    o = bpy.context.active_object
-    o.name = name
-    o.scale = scale
-    bpy.ops.object.transform_apply(scale=True)
-    o.data.materials.append(material)
-    made.append(o)
-    return o
 
-# --- helmet: shell + smoked visor + neck ring -----------------------------
-# the human faces -Y; head centre sits ~0.885 H
-headZ = H * 0.905
-uv_sphere('Helmet',  (0, -0.010, headZ), 0.158, helmetMat, scale=(1, 1, 1.12))
-uv_sphere('Visor',   (0, -0.085, headZ - 0.02), 0.150, visorMat, scale=(1, 0.72, 0.92))
-bpy.ops.mesh.primitive_torus_add(major_radius=0.115, minor_radius=0.028,
-                                 major_segments=28, minor_segments=10,
-                                 location=(0, 0, headZ - 0.150))
-ring = bpy.context.active_object
-ring.name = 'NeckRing'
-ring.data.materials.append(gearMat)
-made.append(ring)
+UV_SCALE = {
+    'Suit_Orange': 0.055, 'Suit_Dark': 0.055, 'Glove_Orange': 0.05,
+    'Glove_Leather': 0.05, 'Boot_Leather': 0.09, 'Boot_Strap': 0.09,
+    'Webbing': 0.05, 'Webbing_Dark': 0.05, 'Pack': 0.06,
+}
 
-# --- life-support backpack + chest pack -----------------------------------
-box('Backpack', (0, 0.155, H * 0.62), (0.16, 0.09, 0.23), gearMat)
-box('Chestpack', (0, -0.135, H * 0.66), (0.12, 0.06, 0.14), gearMat)
 
-# --- boots: calf-high leather boots over the suit ------------------------
-bootMat = mkmat('Boots', (0.10, 0.09, 0.08), 0.1, 0.55)
+# ------------------------------------------------------------------ builder
+class Builder:
+    def __init__(self, name, mats):
+        self.name = name
+        self.mats = mats
+        self.bm = bmesh.new()
+        self.matnames = []
 
-def lathe(name, profile, seg, material, loc=(0, 0, 0)):
-    verts, faces, idx = [], [], []
-    for (r, z) in profile:
-        if r == 0:
-            idx.append([len(verts)]); verts.append((0, 0, z))
-        else:
-            idx.append(list(range(len(verts), len(verts) + seg)))
+    def mi(self, mat):
+        if mat not in self.matnames:
+            self.matnames.append(mat)
+        return self.matnames.index(mat)
+
+    def _tag(self, verts, mat, smooth=None):
+        fs = set()
+        for v in verts:
+            for f in v.link_faces:
+                fs.add(f)
+        i = self.mi(mat)
+        for f in fs:
+            f.material_index = i
+            if smooth == 'all':
+                f.smooth = True
+            elif smooth == 'sides' and len(f.verts) == 4:
+                f.smooth = True
+        return fs
+
+    def box(self, center, size, mat, rot=None):
+        M = Matrix.Translation(Vector(center))
+        if rot:
+            M = M @ Matrix.Rotation(rot[2], 4, 'Z') @ Matrix.Rotation(rot[1], 4, 'Y') @ Matrix.Rotation(rot[0], 4, 'X')
+        M = M @ Matrix.Diagonal((size[0], size[1], size[2], 1.0))
+        r = bmesh.ops.create_cube(self.bm, size=1.0, matrix=M)
+        return self._tag(r['verts'], mat)
+
+    def obox(self, center, axes, sizes, mat):
+        u, v, w = (Vector(a).normalized() for a in axes)
+        M3 = Matrix(((u.x * sizes[0], v.x * sizes[1], w.x * sizes[2]),
+                     (u.y * sizes[0], v.y * sizes[1], w.y * sizes[2]),
+                     (u.z * sizes[0], v.z * sizes[1], w.z * sizes[2])))
+        M = Matrix.Translation(Vector(center)) @ M3.to_4x4()
+        r = bmesh.ops.create_cube(self.bm, size=1.0, matrix=M)
+        return self._tag(r['verts'], mat)
+
+    def beam(self, p0, p1, w, mat, h=None):
+        a, b = Vector(p0), Vector(p1)
+        d = b - a
+        L = d.length
+        if L < 1e-6:
+            return
+        if h is None:
+            h = w
+        M = (Matrix.Translation((a + b) * 0.5) @ d.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+             @ Matrix.Diagonal((w, h, L, 1.0)))
+        r = bmesh.ops.create_cube(self.bm, size=1.0, matrix=M)
+        self._tag(r['verts'], mat)
+
+    def cyl(self, p0, p1, r, mat, seg=12, r2=None, caps=True, smooth=True):
+        a, b = Vector(p0), Vector(p1)
+        d = b - a
+        L = d.length
+        if L < 1e-6:
+            return
+        if r2 is None:
+            r2 = r
+        M = Matrix.Translation((a + b) * 0.5) @ d.to_track_quat('Z', 'Y').to_matrix().to_4x4()
+        res = bmesh.ops.create_cone(self.bm, cap_ends=caps, cap_tris=False, segments=seg,
+                                    radius1=r, radius2=r2, depth=L, matrix=M)
+        self._tag(res['verts'], mat, smooth='sides' if smooth else None)
+
+    def sphere(self, center, r, mat, scale=(1, 1, 1), u=16, v=10):
+        M = Matrix.Translation(Vector(center)) @ Matrix.Diagonal((scale[0], scale[1], scale[2], 1.0))
+        res = bmesh.ops.create_uvsphere(self.bm, u_segments=u, v_segments=v, radius=r, matrix=M)
+        self._tag(res['verts'], mat, 'all')
+
+    def ring(self, center, rx, ry, tube, mat, seg=28, tseg=8, normal=(0, 0, 1), axis_u=(1, 0, 0),
+             y_curve=None):
+        """Tube swept around an ellipse in the plane spanned by axis_u and axis_u x normal."""
+        c = Vector(center)
+        n = Vector(normal).normalized()
+        ux = Vector(axis_u)
+        ux = (ux - n * ux.dot(n)).normalized()
+        uy = n.cross(ux)
+        verts_grid = []
+        for i in range(seg):
+            a = 2 * math.pi * i / seg
+            p = c + ux * (rx * math.cos(a)) + uy * (ry * math.sin(a))
+            radial = (ux * (math.cos(a) / max(rx, 1e-4)) + uy * (math.sin(a) / max(ry, 1e-4))).normalized()
+            ring_v = []
+            for j in range(tseg):
+                b = 2 * math.pi * j / tseg
+                v = p + radial * (tube * math.cos(b)) + n * (tube * math.sin(b))
+                if y_curve:
+                    v.y += y_curve(p.x, p.z, a)
+                ring_v.append(self.bm.verts.new(v))
+            verts_grid.append(ring_v)
+        faces = []
+        mi_ = self.mi(mat)
+        for i in range(seg):
+            for j in range(tseg):
+                a = verts_grid[i][j]
+                b = verts_grid[(i + 1) % seg][j]
+                cc = verts_grid[(i + 1) % seg][(j + 1) % tseg]
+                d = verts_grid[i][(j + 1) % tseg]
+                f = self.bm.faces.new((a, b, cc, d))
+                f.material_index = mi_
+                f.smooth = True
+
+    def ribbon(self, pts, normals, width, thick, mat, closed=False):
+        pts = [Vector(p) for p in pts]
+        nrm = [Vector(n).normalized() for n in normals]
+        n = len(pts)
+        rows = []
+        segs = n if closed else n - 1
+        for i in range(n):
+            if closed:
+                t = (pts[(i + 1) % n] - pts[(i - 1) % n]).normalized()
+            else:
+                t = (pts[min(i + 1, n - 1)] - pts[max(i - 1, 0)]).normalized()
+            s = t.cross(nrm[i]).normalized()
+            w = width / 2.0
+            nd = nrm[i] * (thick / 2.0)
+            rows.append([self.bm.verts.new(pts[i] + s * w + nd), self.bm.verts.new(pts[i] - s * w + nd),
+                         self.bm.verts.new(pts[i] - s * w - nd), self.bm.verts.new(pts[i] + s * w - nd)])
+        mi_ = self.mi(mat)
+        for i in range(segs):
+            A = rows[i]
+            B = rows[(i + 1) % n]
+            for k in range(4):
+                k2 = (k + 1) % 4
+                f = self.bm.faces.new((A[k], B[k], B[k2], A[k2]))
+                f.material_index = mi_
+                f.smooth = False
+
+    def tube_path(self, pts, r, mat, seg=8, joints=True):
+        for a, b in zip(pts, pts[1:]):
+            self.cyl(a, b, r, mat, seg)
+        if joints:
+            for p in pts[1:-1]:
+                self.sphere(p, r * 1.02, mat, u=seg, v=max(4, seg // 2))
+
+    def loft(self, rings, mat, seg=24, smooth=True, cap_top=False, cap_bottom=False, center_xy=(0, 0)):
+        """rings: list of (z, rx, ry, dy). Elliptical loft around vertical axis."""
+        grid = []
+        for (z, rx, ry, dy) in rings:
+            row = []
             for i in range(seg):
                 a = 2 * math.pi * i / seg
-                verts.append((r * math.cos(a), r * math.sin(a), z))
-    for k in range(len(profile) - 1):
-        A, B = idx[k], idx[k + 1]
-        if len(A) == 1 and len(B) == 1: continue
-        if len(A) == 1:
-            for i in range(seg): faces.append((A[0], B[(i + 1) % seg], B[i]))
-        elif len(B) == 1:
-            for i in range(seg): faces.append((A[i], A[(i + 1) % seg], B[0]))
-        else:
+                row.append(self.bm.verts.new((center_xy[0] + rx * math.cos(a),
+                                              center_xy[1] + dy + ry * math.sin(a), z)))
+            grid.append(row)
+        mi_ = self.mi(mat)
+        for k in range(len(rings) - 1):
             for i in range(seg):
                 ni = (i + 1) % seg
-                faces.append((A[i], A[ni], B[ni], B[i]))
-    m = bpy.data.meshes.new(name)
-    m.from_pydata(verts, [], faces)
-    m.materials.append(material)
-    for p in m.polygons: p.use_smooth = True
-    o = bpy.data.objects.new(name, m)
-    o.location = loc
-    bpy.context.scene.collection.objects.link(o)
-    made.append(o)
-    return o
+                f = self.bm.faces.new((grid[k][i], grid[k][ni], grid[k + 1][ni], grid[k + 1][i]))
+                f.material_index = mi_
+                f.smooth = smooth
+        if cap_top:
+            f = self.bm.faces.new(grid[-1])
+            f.material_index = mi_
+        if cap_bottom:
+            f = self.bm.faces.new(list(reversed(grid[0])))
+            f.material_index = mi_
 
-def make_boots():
-    """Boots from the body's own foot geometry: duplicate the foot vertices,
-    inflate them around the measured ankle centre, add a calf shaft. Fits by
-    construction instead of by guessed offsets."""
-    import mathutils
-    vs = human.data.vertices
-    for sx in (-1, 1):
-        ankle = [v.co for v in vs if 0.13 < v.co.z < 0.22 and (v.co.x < 0) == (sx < 0)]
-        if not ankle:
+    def finish(self, uv=True):
+        if uv:
+            self.bm.normal_update()
+            uv_layer = self.bm.loops.layers.uv.new('UVMap')
+            for f in self.bm.faces:
+                n = f.normal
+                ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+                matname = self.matnames[f.material_index]
+                scale = UV_SCALE.get(matname, 0.1)
+                for l in f.loops:
+                    c = l.vert.co
+                    if ax >= ay and ax >= az:
+                        u, v = c.y, c.z
+                    elif ay >= ax and ay >= az:
+                        u, v = c.x, c.z
+                    else:
+                        u, v = c.x, c.y
+                    l[uv_layer].uv = (u / scale, v / scale)
+        me = bpy.data.meshes.new(self.name)
+        self.bm.to_mesh(me)
+        self.bm.free()
+        obj = bpy.data.objects.new(self.name, me)
+        for mn in self.matnames:
+            me.materials.append(self.mats[mn])
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+
+# ============================================================== base human
+def build_body():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.preferences.addon_enable(module='bl_ext.blender_org.mpfb')
+    from bl_ext.blender_org.mpfb.services.humanservice import HumanService
+    from bl_ext.blender_org.mpfb.services.targetservice import TargetService
+
+    macro = TargetService.get_default_macro_info_dict()
+    macro['gender'] = 1.0
+    macro['cupsize'] = 0.0
+    macro['age'] = 0.25
+    macro['height'] = 0.47        # short, wiry frame; rescaled to 1.58 m at the end
+    macro['muscle'] = 0.55
+    macro['weight'] = 0.50
+    human = HumanService.create_human(feet_on_ground=True, scale=0.1, macro_detail_dict=macro)
+    dg = bpy.context.evaluated_depsgraph_get()
+    eval_mesh = bpy.data.meshes.new_from_object(human.evaluated_get(dg))
+    baked = bpy.data.objects.new('Human', eval_mesh)
+    baked.matrix_world = human.matrix_world
+    bpy.context.scene.collection.objects.link(baked)
+    bpy.data.objects.remove(human, do_unlink=True)
+    bpy.context.view_layer.update()
+    # bake the world transform (MPFB returns an object at scale 0.1 etc.)
+    baked.data.transform(baked.matrix_world)
+    baked.matrix_world = Matrix.Identity(4)
+    baked.data.update()
+    return baked
+
+
+def lower_arms(me, orig):
+    """Bring the MPFB A-pose arms down to a relaxed stance (weighted rotation
+    about the shoulder joints, so the torso/shoulder blend stays smooth)."""
+    SH_X, SH_Z = 0.155, 1.135
+    ANG = math.radians(25.0)
+    for i, v in enumerate(me.vertices):
+        sx = 1.0 if orig[i].x >= 0 else -1.0
+        ax = abs(orig[i].x)
+        w = clamp((ax - 0.100) / 0.130) * clamp((orig[i].z - 0.70) / 0.05)
+        if w <= 0:
             continue
-        c = mathutils.Vector((0, 0, 0))
-        for v in ankle:
-            c += v
-        c /= len(ankle)
-        foot = [v.co.copy() for v in vs if v.co.z < 0.145 and (v.co.x < 0) == (sx < 0)]
-        c2 = mathutils.Vector((0, 0, 0))
-        for v in foot:
-            c2 += v
-        c2 /= len(foot)
-        verts, faces = [], []
-        for v in foot:
-            d = v - c2
-            verts.append((c2.x + d.x * 1.50, c2.y + d.y * 1.40, max(-0.005, c2.z + d.z * 1.30)))
-        # a simple convex hull-ish rebuild is overkill: reuse the foot's own
-        # polygons restricted to the foot vertex set
-        old_index = {i: n for n, i in enumerate(
-            i for i, v in enumerate(vs) if v.co.z < 0.145 and (v.co.x < 0) == (sx < 0))}
-        for p in human.data.polygons:
-            if all(vi in old_index for vi in p.vertices):
-                faces.append(tuple(old_index[vi] for vi in p.vertices))
-        m = bpy.data.meshes.new('BootFoot')
-        m.from_pydata(verts, [], faces)
-        m.materials.append(bootMat)
-        for p in m.polygons:
-            p.use_smooth = True
-        o = bpy.data.objects.new('BootFoot', m)
-        bpy.context.scene.collection.objects.link(o)
-        made.append(o)
-        shaft_profile = [(0.060, 0.0), (0.075, 0.06), (0.078, 0.16),
-                         (0.072, 0.26), (0.0, 0.29)]
-        lathe('BootShaft', shaft_profile, 20, bootMat, loc=(c.x, c.y, 0.02))
+        th = sx * ANG * w
+        c, s = math.cos(th), math.sin(th)
+        px, pz = v.co.x - sx * SH_X, v.co.z - SH_Z
+        v.co.x = sx * SH_X + px * c + pz * s
+        v.co.z = SH_Z - px * s + pz * c
+    me.update()
 
-make_boots()
 
-# --- join everything into one figure --------------------------------------
-bpy.ops.object.select_all(action='DESELECT')
-for o in made:
-    o.select_set(True)
-bpy.context.view_layer.objects.active = human
-bpy.ops.object.join()
-fig = bpy.context.active_object
-fig.name = 'Cosmonaut'
-print('FIGURE verts:', len(fig.data.vertices))
+def box_uv_bm(bm, mats_get_scale):
+    bm.normal_update()
+    uv = bm.loops.layers.uv.new('UVMap')
+    for f in bm.faces:
+        n = f.normal
+        ax, ay, az = abs(n.x), abs(n.y), abs(n.z)
+        scale = mats_get_scale(f.material_index)
+        for l in f.loops:
+            c = l.vert.co
+            if ax >= ay and ax >= az:
+                u, v = c.y, c.z
+            elif ay >= ax and ay >= az:
+                u, v = c.x, c.z
+            else:
+                u, v = c.x, c.y
+            l[uv].uv = (u / scale, v / scale)
 
-bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB')
-print('EXPORTED', OUT)
+
+# ====================================================================== main
+def main():
+    human = build_body()
+    mats = make_materials()
+    me = human.data
+    orig = [v.co.copy() for v in me.vertices]
+    hand_set = {i for i, co in enumerate(orig) if abs(co.x) > 0.335 and co.z < 0.95}
+    foot_set = {i for i, co in enumerate(orig) if co.z < 0.16}
+    head_set = {i for i, co in enumerate(orig) if co.z > 1.235}
+    suit_set = {i for i, co in enumerate(orig)
+                if i not in hand_set and i not in foot_set and i not in head_set and co.z > 0.295}
+    lower_arms(me, orig)
+    H = max(v.co.z for v in me.vertices)
+    print('BODY H', round(H, 3))
+
+    # hand / elbow landmarks after posing
+    hands = {}
+    elbows = {}
+    for sx in (-1, 1):
+        hv = [me.vertices[i].co.copy() for i in hand_set if (me.vertices[i].co.x > 0) == (sx > 0)]
+        hc = sum(hv, Vector()) / len(hv)
+        S = Vector((sx * 0.155, -0.02, 1.135))
+        d = (hc - S).normalized()
+        hands[sx] = hc
+        elbows[sx] = S + d * ((hc - S).length * 0.48)
+    print('hands', {k: tuple(round(x, 3) for x in v) for k, v in hands.items()})
+    print('elbows', {k: tuple(round(x, 3) for x in v) for k, v in elbows.items()})
+
+    objs = []
+    temp_meshes = []
+
+    # ------------------------------------------------------------- SUIT SHELL
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bm.verts.ensure_lookup_table()
+    kill = [f for f in bm.faces if not all(v.index in suit_set for v in f.verts)]
+    bmesh.ops.delete(bm, geom=kill, context='FACES')
+    bm.normal_update()
+    # inflate along the body normal into a soft, bulky pressure-suit silhouette
+    for v in bm.verts:
+        z = v.co.z
+        bulk = 0.019
+        bulk += 0.006 * sstep(0.72, 0.98, z) * (1 - sstep(1.05, 1.22, z))
+        if z < 0.45:
+            bulk = 0.017
+        if z > 1.12:
+            bulk = lerp(0.016, 0.011, sstep(1.12, 1.24, z))
+        v.co += v.normal * bulk
+    bm.normal_update()
+    for _ in range(2):
+        bmesh.ops.smooth_vert(bm, verts=list(bm.verts), factor=0.45,
+                              use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    bm.normal_update()
+    # cloth folds + ribbed soft-joint bellows + bellows at waist/crotch
+    for v in bm.verts:
+        p = v.co.copy()
+        n = v.normal.copy()
+        off = 0.0
+        # knees: horizontal ribbed bellows
+        if abs(p.x) > 0.035 and 0.33 < p.z < 0.50:
+            wk = math.exp(-((p.z - 0.415) / 0.058) ** 2)
+            off += 0.0068 * math.sin((p.z - 0.415) * 2 * math.pi / 0.030) * wk
+        # elbows: ribbed bellows perpendicular to the forearm axis
+        for sx in (-1, 1):
+            if sx * p.x > 0.12:
+                E = elbows[sx]
+                d = (hands[sx] - E).normalized()
+                s = (p - E).dot(d)
+                if abs(s) < 0.085:
+                    we = math.cos(math.pi * s / (2 * 0.085)) ** 2
+                    off += 0.0058 * math.sin(s * 2 * math.pi / 0.028) * we
+        # soft folds around waist, crotch, armpits and ankles
+        nmask = 0.42
+        nmask += 1.5 * math.exp(-((p.z - 0.79) / 0.09) ** 2)
+        nmask += 1.2 * math.exp(-((p.z - 0.64) / 0.085) ** 2) * (1.0 if abs(p.x) < 0.13 else 0.25)
+        nmask += 0.9 * math.exp(-((p.z - 0.33) / 0.05) ** 2)
+        nz = noise.noise(p * 17.0) * 0.62 + noise.noise(p * 36.0) * 0.38
+        off += 0.0125 * nz * nmask
+        v.co = p + n * off
+    bm.normal_update()
+    suit_me = bpy.data.meshes.new('Suit')
+    bm.to_mesh(suit_me)
+    bm.free()
+    suit = bpy.data.objects.new('Suit', suit_me)
+    suit_me.materials.append(mats['Suit_Orange'])
+    for p in suit_me.polygons:
+        p.material_index = 0
+        p.use_smooth = True
+    # UVs for suit
+    bm = bmesh.new(); bm.from_mesh(suit_me)
+    box_uv_bm(bm, lambda i: 0.055)
+    bm.to_mesh(suit_me); bm.free()
+    bpy.context.scene.collection.objects.link(suit)
+    objs.append(suit)
+
+    # ---------------------------------------------------------------- GLOVES
+    bm = bmesh.new(); bm.from_mesh(me); bm.verts.ensure_lookup_table()
+    kill = [f for f in bm.faces if not all(v.index in hand_set for v in f.verts)]
+    bmesh.ops.delete(bm, geom=kill, context='FACES')
+    bm.normal_update()
+    for v in bm.verts:
+        v.co += v.normal * 0.0035
+    bmesh.ops.smooth_vert(bm, verts=list(bm.verts), factor=0.25,
+                          use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    bm.normal_update()
+    for f in bm.faces:
+        f.material_index = 1          # dark leather flying gloves
+        f.smooth = True
+    box_uv_bm(bm, lambda i: 0.05)
+    gl_me = bpy.data.meshes.new('Gloves')
+    bm.to_mesh(gl_me); bm.free()
+    gl_me.materials.append(mats['Glove_Orange']); gl_me.materials.append(mats['Glove_Leather'])
+    gloves = bpy.data.objects.new('Gloves', gl_me)
+    bpy.context.scene.collection.objects.link(gloves)
+    objs.append(gloves)
+
+    # ----------------------------------------------------------- HEAD / FACE
+    bm = bmesh.new(); bm.from_mesh(me); bm.verts.ensure_lookup_table()
+    kill = [f for f in bm.faces if not all(v.index in head_set for v in f.verts)]
+    bmesh.ops.delete(bm, geom=kill, context='FACES')
+    bm.normal_update()
+    box_uv_bm(bm, lambda i: 0.1)
+    face_me = bpy.data.meshes.new('Face')
+    bm.to_mesh(face_me); bm.free()
+    face_me.materials.append(mats['Skin'])
+    for p in face_me.polygons:
+        p.material_index = 0; p.use_smooth = True
+    face = bpy.data.objects.new('Face', face_me)
+    bpy.context.scene.collection.objects.link(face)
+    objs.append(face)
+
+    # ----------------------------------------------------------------- BOOTS
+    leg_centers = {}
+    for sx in (-1, 1):
+        lv = [me.vertices[i].co for i in suit_set if 0.18 < me.vertices[i].co.z < 0.32
+              and (me.vertices[i].co.x > 0) == (sx > 0)]
+        leg_centers[sx] = Vector((sum(v.x for v in lv) / len(lv), sum(v.y for v in lv) / len(lv), 0.0))
+    # boot foot shells from the body's own feet
+    bm = bmesh.new(); bm.from_mesh(me); bm.verts.ensure_lookup_table()
+    kill = [f for f in bm.faces if not all(v.index in foot_set for v in f.verts)]
+    bmesh.ops.delete(bm, geom=kill, context='FACES')
+    bm.normal_update()
+    for v in bm.verts:
+        v.co += v.normal * 0.010
+    for _ in range(2):
+        bmesh.ops.smooth_vert(bm, verts=list(bm.verts), factor=0.4,
+                              use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    for v in bm.verts:
+        v.co.z = 0.036 + max(0.0, v.co.z) * 0.93
+    bm.normal_update()
+    for f in bm.faces:
+        f.smooth = True
+    box_uv_bm(bm, lambda i: 0.09)
+    foot_me = bpy.data.meshes.new('BootFeet')
+    bm.to_mesh(foot_me); bm.free()
+    foot_me.materials.append(mats['Boot_Leather'])
+    for p in foot_me.polygons:
+        p.material_index = 0; p.use_smooth = True
+    feet = bpy.data.objects.new('BootFeet', foot_me)
+    bpy.context.scene.collection.objects.link(feet)
+    objs.append(feet)
+
+    bt = Builder('Boots', mats)
+    for sx in (-1, 1):
+        lc = leg_centers[sx]
+        # tall calf-high leather shaft lofted around the leg centre
+        rings = [
+            (0.036, 0.066, 0.084, -0.010), (0.075, 0.064, 0.081, -0.006),
+            (0.110, 0.064, 0.076, -0.002), (0.150, 0.070, 0.080, 0.0),
+            (0.205, 0.079, 0.088, 0.0), (0.265, 0.086, 0.092, 0.0),
+            (0.320, 0.089, 0.094, 0.0), (0.362, 0.094, 0.099, 0.0),
+            (0.376, 0.090, 0.095, 0.0), (0.378, 0.072, 0.077, 0.0),
+        ]
+        bt.loft(rings, 'Boot_Leather', seg=22, smooth=True, center_xy=(lc.x, lc.y + 0.0))
+        # two ankle/calf straps + buckles
+        for zz, rr in ((0.155, 0.0715), (0.295, 0.0925)):
+            bt.loft([(zz - 0.016, rr, rr + 0.008, 0.0), (zz + 0.016, rr, rr + 0.008, 0.0)],
+                    'Boot_Strap', seg=22, smooth=True, center_xy=(lc.x, lc.y))
+            bx = lc.x + sx * (rr + 0.004)
+            bt.box((bx, lc.y - 0.028, zz), (0.016, 0.036, 0.040), 'Metal_Steel')
+        # sole + heel
+        bt.box((lc.x, lc.y - 0.072, 0.018), (0.112, 0.285, 0.036), 'Boot_Strap')
+        bt.box((lc.x, lc.y - 0.13, 0.040), (0.104, 0.11, 0.026), 'Boot_Strap')   # toe welt
+        bt.box((lc.x, lc.y + 0.022, 0.014), (0.100, 0.086, 0.028), 'Boot_Strap')  # heel block
+        # side seam piping
+        bt.tube_path([(lc.x + sx * 0.088, lc.y - 0.022, 0.09), (lc.x + sx * 0.092, lc.y - 0.02, 0.25),
+                      (lc.x + sx * 0.094, lc.y - 0.015, 0.36)], 0.006, 'Boot_Strap', seg=6)
+
+    # ---------------------------------------------------------------- HELMET
+    HC = Vector((0.0, -0.048, 1.345))
+    HA, HB, HCZ = 0.156, 0.166, 0.172        # ellipsoid radii (x, y, z)
+
+    def helm_y(x, dz, scale=1.0):
+        a, b, c = HA * scale, HB * scale, HCZ * scale
+        q = max(0.03, 1.0 - (x / a) ** 2 - (dz / c) ** 2)
+        return HC.y - b * math.sqrt(q)
+
+    hl = Builder('Helmet', mats)
+    # white shell: UV sphere ellipsoid, bottom cut away under the neck collar
+    M = Matrix.Translation(HC) @ Matrix.Diagonal((HA, HB, HCZ, 1.0))
+    res = bmesh.ops.create_uvsphere(hl.bm, u_segments=36, v_segments=22, radius=1.0, matrix=M)
+    fs = set(f for v in res['verts'] for f in v.link_faces)
+    mi_w = hl.mi('Helmet_White')
+    for f in fs:
+        f.material_index = mi_w; f.smooth = True
+    # delete the lower cap below z = 1.185 (hidden by the collar)
+    hl.bm.verts.ensure_lookup_table()
+    low = [v for v in hl.bm.verts if v.co.z < 1.200]
+    bmesh.ops.delete(hl.bm, geom=low, context='VERTS')
+
+    # visor: bulging oval patch conforming to the helmet ellipsoid
+    RVX, RVZ = 0.104, 0.107
+    vs = 1.035
+    VCZ = HC.z - 0.010
+    rings_u = 6; seg_a = 30
+    vgrid = []
+    mi_v = hl.mi('Visor_Glass')
+    for iu in range(1, rings_u + 1):
+        uu = iu / rings_u
+        row = []
+        for ia in range(seg_a):
+            a = 2 * math.pi * ia / seg_a
+            x = RVX * uu * math.cos(a) * 1.0
+            dz = RVZ * uu * math.sin(a) * 1.0
+            y = helm_y(x, dz, vs) - 0.002
+            row.append(hl.bm.verts.new((HC.x + x, y, VCZ + dz)))
+        vgrid.append(row)
+    center_v = hl.bm.verts.new((HC.x, helm_y(0, 0, vs) - 0.002, VCZ))
+    def add_f(verts):
+        f = hl.bm.faces.new(verts); f.material_index = mi_v; f.smooth = True
+    for ia in range(seg_a):
+        add_f((center_v, vgrid[0][ia], vgrid[0][(ia + 1) % seg_a]))
+    for iu in range(rings_u - 1):
+        for ia in range(seg_a):
+            nia = (ia + 1) % seg_a
+            add_f((vgrid[iu][ia], vgrid[iu + 1][ia], vgrid[iu + 1][nia], vgrid[iu][nia]))
+
+    # visor frame: swept tube around the visor boundary on the helmet surface
+    FRX, FRZ = RVX * 1.035, RVZ * 1.035
+    seg_f = 44; tseg = 10; tr = 0.0155
+    fgrid = []
+    for i in range(seg_f):
+        a = 2 * math.pi * i / seg_f
+        x = FRX * math.cos(a); dz = FRZ * math.sin(a)
+        p = Vector((HC.x + x, helm_y(x, dz, 1.005) - 0.004, VCZ + dz))
+        # local frame: radial-ish in XZ plane and outward normal of ellipsoid
+        rad = Vector((x / HA ** 2, 0.0, dz / HCZ ** 2)).normalized()
+        outn = Vector((x / HA ** 2, (p.y - HC.y) / HB ** 2, dz / HCZ ** 2)).normalized()
+        side = outn.cross(rad)
+        if side.length < 1e-5:
+            side = Vector((0, 1, 0))
+        side.normalize()
+        row = []
+        for j in range(tseg):
+            b = 2 * math.pi * j / tseg
+            v = p + rad * (tr * math.cos(b)) + side * (tr * math.sin(b))
+            row.append(hl.bm.verts.new(v))
+        fgrid.append(row)
+    mi_f = hl.mi('Helmet_Frame')
+    for i in range(seg_f):
+        for j in range(tseg):
+            a = fgrid[i][j]; b = fgrid[(i + 1) % seg_f][j]
+            c = fgrid[(i + 1) % seg_f][(j + 1) % tseg]; d = fgrid[i][(j + 1) % tseg]
+            f = hl.bm.faces.new((a, b, c, d)); f.material_index = mi_f; f.smooth = True
+
+    # padded white neck collar, rubber neck curtain, inflatable flotation collar
+    hl.loft([(1.150, 0.118, 0.127, 0.0), (1.165, 0.126, 0.135, 0.0), (1.195, 0.132, 0.140, 0.0),
+             (1.222, 0.126, 0.133, 0.0), (1.242, 0.112, 0.120, 0.0), (1.246, 0.097, 0.105, 0.0)],
+            'Helmet_White', seg=28, smooth=True, center_xy=(0.0, -0.03))
+    hl.ring((0.0, -0.03, 1.146), 0.120, 0.129, 0.013, 'Rubber_Dark', seg=28, tseg=8)
+    hl.ring((0.0, -0.03, 1.256), 0.110, 0.118, 0.010, 'Helmet_Frame', seg=28, tseg=8)
+    # visor hinge bosses at the sides of the helmet
+    for sx in (-1, 1):
+        hl.cyl((sx * 0.136, -0.070, 1.392), (sx * 0.160, -0.070, 1.392), 0.023, 'Helmet_Frame', 14)
+        hl.cyl((sx * 0.160, -0.070, 1.392), (sx * 0.166, -0.070, 1.392), 0.011, 'Metal_Steel', 12)
+
+    # red "СССР" hand-painted on the forehead, conforming to the shell
+    cu = bpy.data.curves.new('CCCPCurve', 'FONT')
+    cu.body = 'СССР'
+    cu.font = bpy.data.fonts.load(FONT)
+    cu.size = 0.064
+    cu.align_x = 'CENTER'
+    cu.align_y = 'CENTER'
+    cu.extrude = 0.0005
+    txt = bpy.data.objects.new('CCCPText', cu)
+    bpy.context.scene.collection.objects.link(txt)
+    txt.rotation_euler = (math.pi / 2, 0.0, 0.0)
+    bpy.context.view_layer.update()
+    txt_mw = txt.matrix_world.copy()
+    dg = bpy.context.evaluated_depsgraph_get()
+    tme = bpy.data.meshes.new_from_object(txt.evaluated_get(dg))
+    tme.transform(txt_mw)
+    bpy.data.objects.remove(txt, do_unlink=True)
+    # wrap the lettering along the helmet's latitude/longitude above the visor
+    phi0 = 0.93
+    r_band = HA * math.cos(phi0)
+    for v in tme.vertices:
+        tx, tz = v.co.x, v.co.z * 0.95
+        th = math.asin(clamp(tx / r_band, -0.92, 0.92))
+        ph = phi0 + tz / HCZ
+        v.co.x = HC.x + HA * math.cos(ph) * math.sin(th)
+        v.co.y = HC.y - HB * math.cos(ph) * math.cos(th) - 0.0035
+        v.co.z = HC.z + HCZ * math.sin(ph)
+    txt_me = tme
+    txt_me.materials.append(mats['Red_Accent'])
+    cccp = bpy.data.objects.new('CCCP', txt_me)
+    bpy.context.scene.collection.objects.link(cccp)
+    objs.append(cccp)
+
+    # face headset: leather band + ear cups + microphone boom inside the visor
+    hs = Builder('FaceGear', mats)
+    hs.ring((0.0, -0.052, 1.372), 0.083, 0.092, 0.0085, 'Headset', seg=24, tseg=8)
+    for sx in (-1, 1):
+        hs.cyl((sx * 0.080, -0.050, 1.335), (sx * 0.104, -0.050, 1.335), 0.033, 'Headset', 16)
+    hs.tube_path([(0.098, -0.075, 1.315), (0.070, -0.118, 1.288), (0.032, -0.132, 1.282)],
+                 0.0045, 'Headset', seg=6)
+    hs.cyl((0.032, -0.132, 1.282), (0.020, -0.134, 1.280), 0.011, 'Rubber_Dark', 10)
+
+    # -------------------------------------------------------------- GEAR BODY
+    gb = Builder('Gear', mats)
+    # torso measurements from the posed body (plus suit bulk)
+    def zband(z0, z1, side=None):
+        return [me.vertices[i].co for i in suit_set if z0 <= me.vertices[i].co.z < z1
+                and (side is None or ((me.vertices[i].co.x > 0) == (side > 0)))]
+
+    def front_y(x, z, off=0.033):
+        pts = [p for p in zband(z - 0.05, z + 0.05) if abs(p.x - x) < 0.06]
+        if not pts:
+            pts = zband(z - 0.07, z + 0.07)
+        return min(p.y for p in pts) - off
+
+    def back_y(x, z, off=0.033):
+        pts = [p for p in zband(z - 0.05, z + 0.05) if abs(p.x - x) < 0.06]
+        if not pts:
+            pts = zband(z - 0.07, z + 0.07)
+        return max(p.y for p in pts) + off
+
+    wb = zband(0.775, 0.815)
+    wx = max(abs(p.x) for p in wb) + 0.040
+    wy_min, wy_max = min(p.y for p in wb), max(p.y for p in wb)
+    wcy = (wy_min + wy_max) / 2
+    wry = (wy_max - wy_min) / 2 + 0.036
+    # shoulder straps + back pack + waist belt
+    for sx in (-1, 1):
+        pts = [
+            (sx * 0.062, front_y(0.062, 0.80) - 0.004, 0.805),
+            (sx * 0.074, front_y(0.074, 0.90) - 0.004, 0.900),
+            (sx * 0.084, front_y(0.084, 1.02) - 0.004, 1.020),
+            (sx * 0.090, front_y(0.090, 1.095) - 0.004, 1.095),
+            (sx * 0.092, -0.085, 1.148),
+            (sx * 0.092, -0.015, 1.178),
+            (sx * 0.088, back_y(0.088, 1.135) + 0.004, 1.135),
+            (sx * 0.080, back_y(0.080, 1.03) + 0.004, 1.030),
+            (sx * 0.068, back_y(0.068, 0.89) + 0.004, 0.890),
+            (sx * 0.060, back_y(0.060, 0.80) + 0.004, 0.804),
+        ]
+        nrms = [(0, -1, 0.05), (0, -1, 0.05), (0, -1, 0.05), (0, -0.9, 0.2),
+                (0, -0.5, 0.85), (0, 0.05, 1.0), (0, 0.7, 0.65), (0, 1, 0.15),
+                (0, 1, 0.05), (0, 1, 0.05)]
+        gb.ribbon(pts, nrms, 0.046, 0.010, 'Webbing')
+    # waist belt
+    pts = []; nrms = []
+    N = 32
+    for i in range(N):
+        a = 2 * math.pi * i / N
+        pts.append((wx * math.cos(a), wcy + wry * math.sin(a), 0.795))
+        nrms.append((math.cos(a) / wx, math.sin(a) / wry, 0.0))
+    gb.ribbon(pts, nrms, 0.052, 0.011, 'Webbing', closed=True)
+    # thigh loops
+    for sx in (-1, 1):
+        tv = zband(0.485, 0.525, sx)
+        tcx = sum(p.x for p in tv) / len(tv)
+        tcy = sum(p.y for p in tv) / len(tv)
+        trx = (max(p.x for p in tv) - min(p.x for p in tv)) / 2 + 0.030
+        try_ = (max(p.y for p in tv) - min(p.y for p in tv)) / 2 + 0.032
+        pts = []; nrms = []
+        for i in range(24):
+            a = 2 * math.pi * i / 24
+            pts.append((tcx + trx * math.cos(a), tcy + try_ * math.sin(a), 0.508 - 0.010 * math.cos(a)))
+            nrms.append((math.cos(a) / trx, math.sin(a) / try_, 0.0))
+        gb.ribbon(pts, nrms, 0.040, 0.010, 'Webbing', closed=True)
+        # leg-loop buckles + short vertical connector strap up to the belt
+        gb.box((tcx + sx * (trx - 0.006), tcy - try_ * 0.55, 0.508), (0.030, 0.040, 0.050), 'Metal_Steel')
+        gb.ribbon([(tcx + sx * (trx - 0.02), tcy - try_ * 0.45, 0.52),
+                   (sx * 0.112, front_y(0.112, 0.66) + 0.01, 0.66),
+                   (sx * 0.118, front_y(0.118, 0.78), 0.782)],
+                  [(sx * 0.4, -1, 0)] * 3, 0.030, 0.008, 'Webbing')
+    # chest cross strap
+    xs = [-0.078, -0.05, -0.02, 0.02, 0.05, 0.078]
+    pts = [(x, front_y(x, 0.985, 0.037), 0.985) for x in xs]
+    gb.ribbon(pts, [(0, -1, 0.08)] * len(xs), 0.040, 0.010, 'Webbing')
+    # metal buckles / adjusters
+    for sx in (-1, 1):
+        gb.box((sx * 0.080, front_y(0.080, 1.035, 0.045), 1.035), (0.044, 0.014, 0.050), 'Metal_Steel')
+        gb.box((sx * 0.070, front_y(0.070, 0.88, 0.042), 0.88), (0.036, 0.012, 0.034), 'Metal_Steel')
+    gb.box((0.0, wcy - wry - 0.006, 0.795), (0.060, 0.018, 0.056), 'Metal_Steel')
+    gb.box((0.0, wcy - wry - 0.014, 0.795), (0.032, 0.008, 0.030), 'Webbing_Dark')
+
+    # soft parachute pack on the back with riser straps and label
+    pb_y = back_y(0, 0.94, 0.0) + 0.050
+    gb.box((0.0, pb_y, 0.950), (0.225, 0.085, 0.265), 'Pack')
+    gb.box((0.0, pb_y + 0.046, 0.985), (0.190, 0.022, 0.120), 'Pack')       # flap
+    for sx in (-1, 1):
+        gb.ribbon([(sx * 0.072, pb_y - 0.047, 1.078), (sx * 0.072, pb_y - 0.050, 0.99),
+                   (sx * 0.072, pb_y - 0.047, 0.835)],
+                  [(0, -1, 0)] * 3, 0.036, 0.010, 'Webbing_Dark')
+        # risers arcing from the pack top to the shoulder harness
+        gb.tube_path([(sx * 0.055, pb_y - 0.02, 1.085), (sx * 0.075, pb_y - 0.035, 1.15),
+                      (sx * 0.090, -0.005, 1.175)], 0.009, 'Webbing_Dark', seg=6)
+    gb.box((0.0, pb_y - 0.049, 0.925), (0.075, 0.006, 0.045), 'Webbing')     # stencilled label
+
+    # chest ventilator connector box, coloured ports and twin hoses
+    cy_ = front_y(0.0, 0.955, 0.026)
+    gb.box((0.0, cy_, 0.955), (0.092, 0.048, 0.074), 'Metal_Steel')
+    gb.box((0.0, cy_ - 0.026, 0.955), (0.062, 0.008, 0.050), 'Rubber_Dark')
+    port_pts = {}
+    for sx, matp in ((1, 'Red_Accent'), (-1, 'Blue_Accent')):
+        p0 = Vector((sx * 0.024, cy_ - 0.028, 0.948))
+        p1 = p0 + Vector((0, -0.026, -0.008))
+        gb.cyl(p0, p1, 0.017, matp, 12)
+        gb.cyl(p1, p1 + Vector((0, -0.010, -0.003)), 0.011, 'Metal_Steel', 10)
+        port_pts[sx] = p1 + Vector((0, -0.012, -0.004))
+    for sx, matp in ((1, 'Rubber_Dark'), (-1, 'Rubber_Dark')):
+        p0 = port_pts[sx]
+        hpts = [tuple(p0),
+                (sx * 0.052, p0.y - 0.024, 0.905),
+                (sx * 0.088, p0.y + 0.004, 0.855),
+                (sx * 0.112, p0.y + 0.040, 0.810),
+                (sx * 0.120, 0.015, 0.800)]
+        gb.tube_path(hpts, 0.0145, 'Rubber_Dark', seg=8)
+    # pressure gauge on the chest strap (small dial)
+    gb.cyl((-0.042, cy_ - 0.012, 0.985), (-0.042, cy_ - 0.026, 0.985), 0.024, 'Metal_Steel', 16)
+    gb.cyl((-0.042, cy_ - 0.026, 0.985), (-0.042, cy_ - 0.030, 0.985), 0.019, 'Helmet_White', 16)
+
+    # forearm mirror on the right sleeve (as on Gagarin's SK-1)
+    sx = 1
+    E = elbows[sx]; d = (hands[sx] - E).normalized()
+    front = Vector((0, -1, 0))
+    fn = (front - d * front.dot(d)).normalized()
+    side = d.cross(fn).normalized()
+    mp = E + d * 0.075 + fn * 0.060
+    gb.obox(mp + fn * 0.004, (side, fn, d), (0.046, 0.008, 0.064), 'Webbing_Dark')
+    gb.obox(mp + fn * 0.010, (side, fn, d), (0.040, 0.006, 0.058), 'Mirror')
+    # gauntlet cuffs, wrist bearings and glove seams bridging sleeve to glove
+    for sx in (-1, 1):
+        E = elbows[sx]; d = (hands[sx] - E).normalized()
+        wp = hands[sx] - d * 0.082
+        n1 = Vector((0, 1, 0)) - d * d.y
+        if n1.length < 1e-4:
+            n1 = Vector((1, 0, 0))
+        n1.normalize()
+        gb.cyl(tuple(wp - d * 0.070), tuple(wp + d * 0.012), 0.054, 'Glove_Orange', 18,
+               r2=0.044, caps=True)
+        gb.ring(tuple(wp - d * 0.060), 0.052, 0.052, 0.008, 'Metal_Steel', seg=22, tseg=8,
+                normal=tuple(d), axis_u=tuple(n1))
+        gb.ring(tuple(wp - d * 0.024), 0.049, 0.049, 0.007, 'Glove_Orange', seg=22, tseg=8,
+                normal=tuple(d), axis_u=tuple(n1))
+
+    # permanent suit pockets on the front of the thighs
+    for sx in (-1, 1):
+        gb.box((sx * 0.102, front_y(sx * 0.102, 0.585, 0.026), 0.585), (0.098, 0.014, 0.130), 'Suit_Dark')
+        gb.box((sx * 0.102, front_y(sx * 0.102, 0.648, 0.031), 0.648), (0.104, 0.014, 0.034), 'Suit_Dark')
+
+    gear = gb.finish(uv=True)
+    helmet = hl.finish(uv=True)
+    boots = bt.finish(uv=True)
+    facegear = hs.finish(uv=False)
+    objs += [helmet, boots, gear, facegear]
+    # the MakeHuman base body was only a scaffold for the suit regions
+    bpy.data.objects.remove(human, do_unlink=True)
+
+    # ------------------------------------------------------------- JOIN ALL
+    bpy.ops.object.select_all(action='DESELECT')
+    for o in objs:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = suit
+    bpy.ops.object.join()
+    fig = bpy.context.active_object
+    fig.name = 'Cosmonaut'
+    # scale so overall height (boot sole to helmet crown) is 1.58 m and put feet at z=0
+    bpy.context.view_layer.update()
+    zs = [(fig.matrix_world @ v.co).z for v in fig.data.vertices]
+    xs = [(fig.matrix_world @ v.co).x for v in fig.data.vertices]
+    ys = [(fig.matrix_world @ v.co).y for v in fig.data.vertices]
+    zmin, zmax = min(zs), max(zs)
+    k = 1.58 / (zmax - zmin)
+    cx = (min(xs) + max(xs)) / 2
+    cy = (min(ys) + max(ys)) / 2
+    for v in fig.data.vertices:
+        v.co.x = (v.co.x - cx) * k
+        v.co.y = (v.co.y - cy) * k
+        v.co.z = (v.co.z - zmin) * k
+    fig.data.update()
+    print('FIGURE verts:', len(fig.data.vertices), 'tris:', sum(len(p.vertices) - 2 for p in fig.data.polygons),
+          'height:', round(1.58, 3), 'scale:', round(k, 3))
+    bpy.ops.export_scene.gltf(filepath=OUT, export_format='GLB', export_yup=True)
+    print('EXPORTED', OUT, os.path.getsize(OUT))
+
+
+if __name__ == '__main__':
+    main()

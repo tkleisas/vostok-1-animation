@@ -1,15 +1,16 @@
 # Vostok 1 — Launch, Orbit & Landing
 
 An interactive WebGL visualization of **Yuri Gagarin's Vostok 1 mission**
-(12 April 1961), rendered as one continuous shot: the Baikonur launch pad,
-ignition and lift-off, the gravity turn with the sky darkening to space,
-the two-petal shroud, Korolev-cross strap-on separation, core staging, the
-Block-E burn, orbital insertion into the real 181 × 327 km orbit, then
-retrofire, the delayed instrument-module separation, re-entry, the capsule's
-parachute, Gagarin's own ejection and descent, and touchdown on the Saratov
-steppe.
+(12 April 1961), rendered as one continuous shot: the 1961 Baikonur Site 1/5
+launch complex, ignition and lift-off, the gravity turn with the sky darkening
+to space, the two-petal shroud, the Korolev cross, core staging, the Block-E
+burn, orbital insertion into the real 181 × 327 km orbit, then retrofire, the
+delayed instrument-module separation, re-entry, the white parachute of the
+descent module, Gagarin's ejection in his seat and descent under his own
+orange canopies, and the two landings on the ploughed Saratov steppe near
+Smelovka.
 
-![Vostok 1: lift-off, shroud jettison, retrofire and the final descent](preview-mission.png)
+![Vostok 1: lift-off, Korolev cross, orbit and canopy descent](preview-mission.png)
 
 ## Running
 
@@ -82,35 +83,75 @@ tumble and late separation.
 - **Vehicle dynamics** — gravity turn, hot-staged Block-E ignition, the
   Korolev cross, a two-petal shroud jettison, core staging, retrograde TDU-1
   burn with the capsule tail-first, heat-shield-first re-entry, and Gagarin's
-  ejection and personal canopy.
+  ejection, seat release, twin-canopy descent and touchdown.
 - **Telemetry** — live altitude, velocity, g-load, mass (with propellant
   burn and stage drops), range to pad, orbit period/inclination/perigee and
   apogee, and sky darkness. Values between the published anchors are
   interpolations for display.
 - **Effects** — shader plumes with animated soft edges and mach diamonds,
   per-nozzle booster/vernier jets, a particle sheath for turbulent flame,
-  staging flashes, re-entry plasma and trail, pad smoke, and steppe dust.
-- **Environment** — day-to-space sky transition keyed to real altitude, NASA
-  Blue Marble Earth with clouds, night lights and an atmosphere limb, and the
-  correct 64.95° orbit inclination over Baikonur's latitude.
-- **Launch complex** — a Site 1/5-style pad: raised flame-trench block with a
-  dark trench mouth and deflector, a 46 m lattice service tower with working
-  platforms, crane, swing arms and hold-down hydraulics, propellant spheres,
-  a water tower, control bunker, rail transporter, floodlight masts, apron,
-  access road, fence, pad markings and a Soviet flag.
-- **Models** — the R-7/Vostok 8K72K stack (GLB), a procedurally rebuilt 3KA
-  spacecraft, and a MakeHuman cosmonaut in an SK-1-style suit who ejects at
-  7 km and lands under his own parachute beside the capsule. Both canopies
-  attach at their real hardpoints, and contact shadows ground the final pose.
+  staging flashes, re-entry plasma and trail, trench-deflected pad smoke with
+  flickering flame light, LOX boil-off vapour before launch, and steppe dust.
+  The four strap-ons pivot about their own centres and kick nose-outward into
+  a readable symmetric cross.
+- **Environment** — launch-day sky (12 April 1961 was cloudless, ~15 °C, light
+  wind, with the sun ~47° up at 11:07 local), physically styled sky gradient
+  and sun disc, outdoor image-based lighting generated from the sky, real-time
+  sun shadows, NASA Blue Marble Earth with clouds, night lights and an
+  atmosphere limb, and the correct 64.95° orbit inclination over Baikonur.
+- **Launch complex** — Baikonur **Site 1/5 ("Gagarin's Start")**, rebuilt in
+  Blender: riveted 40 × 40 m steel launch platform on the concrete block over
+  the flame pit, with the splayed deflector and trench mouth; four
+  counterweighted **tulip** support arms that peel outward at lift-off; two
+  **service-truss gantry halves** with semi-circular platforms that swing
+  back before ignition; two retracting cable/fuelling masts; apron with
+  formwork, stains, expansion joints and a `1/5` stencil; rail line with
+  flatcars, tank cars and a shunter; propellant spheres and piping, water
+  tower, command bunker, workshop, concrete-panel fence, unlit floodlights
+  (it was 11 a.m.), power poles, and hazy distant site context (MIK-style
+  assembly hall, workshops, telemetry masts). All flat-colour primitive pad
+  geometry has been replaced by the textured GLB from `tools/build_pad.py`.
+- **Models** — the R-7/Vostok 8K72K stack and 3KA spacecraft (GLB), plus a
+  rebuilt **SK-1 cosmonaut** (`tools/build_cosmonaut.py`) and a landing site
+  reconstructed from Gagarin's own post-flight report: freshly ploughed soft
+  field (furrows), a ravine with a stream, a hut with picket fence and bare
+  April trees, lingering snow patches, dry steppe grass, dirt road to Engels
+  and the distant Volga. The descent module lies charred on its side under a
+  collapsed **white** canopy; Gagarin's **orange** main and reserve canopies
+  deflate and drape onto the field beside him. The 1.5 km separation is
+  compressed to 12 m for framing.
+
+### The cosmonaut (SK-1)
+
+`tools/build_cosmonaut.py` builds Gagarin at 1.58 m sole-to-crown (the museum
+suit measures 158 × 50 × 38 cm; Gagarin was 1.57 m):
+
+- bright orange Lavsan/nylon coverall with cloth folds and ribbed soft-joint
+  bellows at the knees and elbows, thigh pockets, and a soft inflated
+  silhouette;
+- rigid white helmet with a smoked double visor and visor frame, hinge
+  bosses, padded neck collar and rubber neck curtain, and the red hand-painted
+  **СССР** above the visor (added at the last moment before launch);
+- grey/white parachute harness with buckles, soft back pack and risers,
+  chest ventilator connector with coloured ports and twin hoses, pressure
+  gauge, forearm mirror, leather flying gloves with metal wrist bearings and
+  orange gauntlet cuffs, and tall black leather boots with straps and buckles;
+- embedded fabric/leather normal maps, plus an ejection seat and drogue for
+  the first part of the descent.
 
 ### The descent
 
-![Both canopies over the Saratov steppe](preview-landing.png)
+![Gagarin under his canopies and the final tableau on the ploughed field](preview-landing.png)
 
-The descent module's canopy attaches at the top of the SA, and Gagarin's
-personal canopy attaches at his harness. The SA sits heat-shield-down on the
-steppe and Gagarin's feet reach the ground; soft contact shadows keep both
-from reading as if they hover.
+The descent module comes down under a white canopy (Gagarin saw “a white
+parachute and next to it a black, charred ball”), collapses its canopy beside
+the capsule and rolls onto its side. Gagarin ejects at ~7 km in the seat,
+which falls away at ~4 km; his orange PS-6415 main canopy opens almost
+immediately and the reserve canopy also deploys lower down, so he lands under
+two canopies on the ploughed field beside a ravine, hut and the Volga. At
+touchdown both canopies deflate into wrinkled fabric heaps, the camera holds
+the SK-1 close-up during the final descent, and then frames Gagarin in the
+foreground with the charred SA behind him. Soft contact shadows ground both.
 
 ### The 8K72K model
 
@@ -141,32 +182,88 @@ The viewer's staging slider separates the strap-ons, fins, shroud petals,
 core/truss, Block E and spacecraft; the capsule and PA are preserved as a
 group so the model remains inspectable.
 
+## The short film (4:12)
+
+A 252-second (4:12 — a nod to 12 April) Blender short film, pre-rendered in
+EEVEE with its own cut-ins inside Gagarin's Vostok cabin and encoded to
+**`vostok-1-film.mp4`** (1280×720, 24 fps, H.264 + stereo AAC). The 21 shots
+follow the whole mission: Site 1/5 and Gagarin at the pad while the service
+gantries are still closed, retraction of the gantries, ignition, lift-off
+with dense billowing pad smoke and the sky deepening from blue to black (the
+engine plumes narrow at each nozzle and expand down-range), the Korolev cross,
+shroud petals, core separation, the spacecraft drifting after Block E, four
+cabin-window cut-ins of Yuri looking out at Earth, retrofire, re-entry plasma,
+ejection and descent under the orange canopies, the Smelovka tableau, and a
+sunrise over the limb behind the end titles. The soundtrack — engine rumble,
+wind, telemetry beeps and a synthesised score — is built directly in Python.
+
+The film is regenerated from the same assets as the web app:
+
+```bash
+python3 tools/gen_film_textures.py                                       # film sprite/sky textures
+blender --background --factory-startup --python tools/build_film.py -- --stills "26,157"  # quick stills
+blender --background --factory-startup --python tools/build_film.py -- --frames 0 3024 --outdir /tmp/opencode/film/frames
+python3 tools/encode_film.py --frames /tmp/opencode/film/frames --out vostok-1-film.mp4
+```
+
+For the full 3024-frame render (12 fps, frame-doubled to 24 fps in the encode)
+`tools/build_film.py` accepts `--frames A B` ranges, so the work can be split
+across parallel Blender processes. `tools/encode_film.py` synthesises the
+score, draws the Cyrillic title cards with ffmpeg `drawtext`, and writes the
+final MP4. The film reuses `assets/vostok-1.glb`, `assets/baikonur-pad.glb`
+and `assets/gagarin.glb` (the interior copy of Yuri opens the visor, adds the
+soft white flight cap, subtle irises and a sculpted grey visor bezel with a
+white padded liner, following the SK-1 reference photographs), plus the
+generated textures in `assets/textures/film/`. The cabin seen in the film is
+a closed 360° cylindrical shell with a round porthole cut-out, so no starfield
+leaks through the back wall.
+
 ## Project layout
 
 ```
-index.html / main.js      model viewer
-launch.html / launch.js   mission animation (all simulation code)
-assets/                   GLB models, Earth textures, Blender source
-vendor/                   three.js + addons (no npm required)
-tools/                    Blender Python scripts that regenerate the models
-preview.png               the 8K72K model
-preview-mission.png       four key moments of the flight
+index.html / main.js          model viewer
+launch.html / launch.js       mission animation (simulation, environment, cameras)
+assets/vostok-1.glb           R-7/Vostok 8K72K + 3KA (from tools/build_vostok.py)
+assets/baikonur-pad.glb       Site 1/5 launch complex + site context (tools/build_pad.py)
+assets/gagarin.glb            SK-1 cosmonaut (tools/build_cosmonaut.py)
+assets/textures/earth/        NASA Blue Marble Earth
+assets/textures/pad/          generated concrete/steel/white/hazard/asphalt PBR maps
+assets/textures/steppe/       generated steppe, soil and snow maps
+assets/textures/suit/         generated fabric and leather normal maps
+assets/textures/film/         generated film sprites (stars, smoke, glow, canopies)
+vendor/                       three.js + addons (no npm required)
+tools/gen_textures.py         regenerates all procedural PBR textures (system Python)
+tools/build_pad.py            Blender generator for the launch complex GLB
+tools/build_cosmonaut.py      Blender generator for the SK-1 cosmonaut GLB
+tools/build_vostok.py         Blender generator for the rocket + 3KA GLB
+tools/gen_film_textures.py    procedural sprite/sky textures for the short film
+tools/build_film.py           Blender short-film scene + 21-shot renderer (4:12)
+tools/encode_film.py          ffmpeg encoder, Cyrillic titles and synthesiser
+vostok-1-film.mp4             finished 4:12 short film (1280x720, 24 fps)
+preview.png                   the 8K72K model
+preview-mission.png           four key moments of the flight
+preview-landing.png           descent under canopies and the final tableau
 ```
 
 ## Rebuilding the models
 
-The launch vehicle and 3KA are generated by Blender Python (developed with
-Blender 5.2):
+Everything is regenerable from scripts (Blender 5.2 + MPFB extension for the
+cosmonaut; system Python with NumPy/Pillow for textures):
 
 ```bash
-blender --background --factory-startup --python tools/build_vostok.py     # rocket + 3KA + GLB
+python3 tools/gen_textures.py                                            # PBR textures
+blender --background --factory-startup --python tools/build_vostok.py     # rocket + 3KA
+blender --background --factory-startup --python tools/build_pad.py        # Site 1/5 pad
 blender --background --factory-startup --python tools/build_cosmonaut.py  # gagarin.glb
 ```
 
 `tools/build_vostok.py` writes `assets/vostok-source.blend` and
-`assets/vostok-1.glb`. The old 4K paint atlas has been retired: the livery
-is geometry plus two small curved decals (star and hammer-and-sickle), so
-the markings stay flush and crisp at any distance.
+`assets/vostok-1.glb`. `tools/build_pad.py` writes `assets/baikonur-pad.glb`
+with named hinge nodes (`Gantry_L/R`, `Tulip_0..3`, `Mast_L/R`) that
+`launch.js` animates. `tools/build_cosmonaut.py` writes `assets/gagarin.glb`
+(1.58 m, ~38k triangles, embedded normal maps). The old 4K paint atlas has
+been retired: the livery is geometry plus two small curved decals (star and
+hammer-and-sickle), so the markings stay flush and crisp at any distance.
 
 ## Credits
 
@@ -183,8 +280,24 @@ the markings stay flush and crisp at any distance.
   [Vostok spacecraft](https://en.wikipedia.org/wiki/Vostok_%28spacecraft%29);
   [Vostok 1](https://en.wikipedia.org/wiki/Vostok_1);
   [Gunter's Space Page — Vostok-3K](https://space.skyrocket.de/doc_sdat/vostok-3k.htm).
+- Pad and mission research:
+  [RussianSpaceWeb — Gagarin's pad (Site 1)](https://www.russianspaceweb.com/baikonur_r7_1.html);
+  [Wikipedia — Gagarin's Start](https://en.wikipedia.org/wiki/Gagarin%27s_Start);
+  NASA Technical Memorandum 75109, *Baykonur* (R-7 launch system, tulip
+  trusses and service trusses);
+  [Gagarin's 13 April 1961 post-flight report](https://digitalarchive.umd.edu/document/top-secret-report-major-yuri-gagarin);
+  [ESA — The flight of Vostok 1](https://www.esa.int/articles/about-us/who-we-are/history/the-flight-of-vostok-1);
+  12 April 1961 Baikonur weather/sun-position reconstructions.
+- SK-1 suit research:
+  [Smithsonian NASM — Gagarin's space suit](https://robustdesignconcepts.com/files/spaceshipone/www.nasm.si.edu/exhibitions/gal114/SpaceRace/sec300/sec350.htm);
+  [SK-1 spacesuit](https://en.wikipedia.org/wiki/SK-1_spacesuit);
+  [RR Auction — SK-1 assembly description](https://www.rrauction.com/auctions/lot-detail/345694606349617-cosmonaut-sk-1-vostok-suit-assembly-prototype-or-display/);
+  [Science Museum — SK-1, white helmet with red CCCP](https://blog.sciencemuseum.org.uk/helen-sharmans-spacesuit/);
+  [Moscow Museum of Cosmonautics — SK-1](https://ar.culture.ru/ru/subject/skafandr-sk-1).
 - Livery reference: the full-scale 8K72K at VDNKh, Moscow
   ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Vostok_8K72K_in_VDNKh_(1).jpg),
   CC BY-SA 4.0).
 - Hammer-and-sickle source: public-domain SVG/PNG from Wikimedia Commons,
   kept as `tools/emblem_source.png`.
+- All pad/steppe/suit PBR textures are procedurally generated by
+  `tools/gen_textures.py`.
