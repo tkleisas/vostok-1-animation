@@ -391,23 +391,20 @@ function gagPose(t, out) {
   fdA.normalize();
   const side = _gp2.set(-fdA.z, 0, fdA.x);
   const capS = sstep(T_RETRO, T_TOUCH, T_EJECT);   // path fraction at ejection
-  const s = sstep(T_EJECT, T_GAG_TOUCH, t);
+  const tFire = T_EJECT + 0.0022;                  // ~2 s after pyrotechnic hatch blow
+  const s = sstep(tFire, T_GAG_TOUCH, t);
   const along = LAND_DIST * lerp(capS, 1, s);
-  /* From ejection he is on his own canopy: 7 scene units above the steppe
-     at 10:42, down to zero at 10:53.  (The old code reused the capsule's
-     whole-entry altitude curve, which left him at 150 km at ejection.) */
-  const gagAlt = 7 * (1 - sstep(T_EJECT, T_GAG_TOUCH, t));
+  const gagAlt = 7 * (1 - sstep(tFire, T_GAG_TOUCH, t));
   out.set(posA.x + fdA.x * along + side.x * 12 * s,
           -BLOCK_H + gagAlt,
           posA.z + fdA.z * along + side.z * 12 * s);
-  /* The seat kicks him clear of the 2.3 m sphere so he is visible beside
-     the capsule just after ejection; this offset fades before touchdown,
-     otherwise he would land still hovering 2.5 units up. */
-  const ej = sstep(T_EJECT, T_EJECT + 0.005, t) *
-             (1 - sstep(T_EJECT + 0.005, T_EJECT + 0.032, t));
-  out.x += side.x * 4.5 * ej;
-  out.z += side.z * 4.5 * ej;
-  out.y += 2.5 * ej;
+  // Rocket-powered seat ejection arc: blasts cleanly out of the open side hatch
+  const launch = sstep(tFire, tFire + 0.0055, t);
+  const fade = 1 - sstep(tFire + 0.0055, tFire + 0.032, t);
+  const ej = launch * fade;
+  out.x += side.x * (0.9 * launch + 4.8 * ej);
+  out.z += side.z * (0.9 * launch + 4.8 * ej);
+  out.y += 2.8 * ej;
   return out;
 }
 
@@ -1798,25 +1795,99 @@ const retroFlame = new THREE.Mesh(retroGeo, retroMat);
 retroFlame.renderOrder = 21;
 retroFlame.visible = false;
 scene.add(retroFlame);
-/* re-entry plasma: a flickering additive glow hugging the capsule's
-   leading face, plus a particle trail handled by updatePlume's entry mode */
-const plasmaMat = new THREE.SpriteMaterial({
-  map: puffTex, transparent: true, depthWrite: false, depthTest: false,
-  blending: THREE.AdditiveBlending, color: new THREE.Color(1.0, 0.46, 0.14),
-  opacity: 0,
-});
-const plasmaGlow = new THREE.Sprite(plasmaMat);
-plasmaGlow.renderOrder = 23;
-plasmaGlow.visible = false;
-scene.add(plasmaGlow);
-const plasmaCoreMat = new THREE.SpriteMaterial({
-  map: puffTex, transparent: true, depthWrite: false, depthTest: false,
-  blending: THREE.AdditiveBlending, color: new THREE.Color(1.0, 0.78, 0.38), opacity: 0,
-});
-const plasmaCore = new THREE.Sprite(plasmaCoreMat);
-plasmaCore.renderOrder = 24;
-plasmaCore.visible = false;
-scene.add(plasmaCore);
+/* re-entry plasma: 3D paraboloid bow-shock sheath + outer ionized wake wrapping
+   tightly around the visible charred Vostok SA sphere (local -Y = leading nose,
+   local +Y = trailing wake) */
+function makePlasmaSheath(rCap, yNose, yTail, rTail, outer) {
+  const seg = 48, rings = 24;
+  const pos = [], uvs = [], idx = [];
+  pos.push(0, yNose, 0);
+  uvs.push(0, 0.5);
+  for (let ir = 1; ir <= rings; ir++) {
+    const u = ir / rings;
+    let y, r;
+    if (u < 0.35) {
+      const th = (u / 0.35) * (Math.PI * 0.5);
+      y = yNose + rCap * (1 - Math.cos(th));
+      r = rCap * Math.sin(th);
+    } else {
+      const w = (u - 0.35) / 0.65;
+      y = (yNose + rCap) + (yTail - (yNose + rCap)) * Math.pow(w, 1.15);
+      r = lerp(rCap, rTail, Math.pow(w, 0.72));
+    }
+    for (let ia = 0; ia < seg; ia++) {
+      const a = 2 * Math.PI * ia / seg;
+      pos.push(r * Math.cos(a), y, r * Math.sin(a));
+      uvs.push(u, ia / seg);
+    }
+  }
+  for (let ia = 0; ia < seg; ia++) idx.push(0, 1 + (ia + 1) % seg, 1 + ia);
+  for (let ir = 0; ir < rings - 1; ir++) {
+    const a0 = 1 + ir * seg, a1 = 1 + (ir + 1) * seg;
+    for (let ia = 0; ia < seg; ia++) {
+      const ia2 = (ia + 1) % seg;
+      idx.push(a0 + ia, a0 + ia2, a1 + ia2, a0 + ia, a1 + ia2, a1 + ia);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mat = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 }, uPow: { value: 0 }, uOuter: { value: outer ? 1.0 : 0.0 },
+    },
+    vertexShader: `
+      varying vec2 vUv; varying vec3 vNrm; varying vec3 vView;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vNrm = normalize(normalMatrix * normal);
+        vView = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform float uTime, uPow, uOuter;
+      varying vec2 vUv; varying vec3 vNrm; varying vec3 vView;
+      float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float vnoise(vec2 p){
+        vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+        return mix(mix(hash(i), hash(i+vec2(1,0)), f.x),
+                   mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y);
+      }
+      void main() {
+        float u = vUv.x;
+        float ang = vUv.y * 6.28318;
+        // Flowing hypersonic plasma streaks from nose (u=0) -> wake (u=1)
+        float n1 = vnoise(vec2(u * 6.5 - uTime * (uOuter > 0.5 ? 7.0 : 5.2), sin(ang) * 3.0 + cos(ang) * 3.0));
+        float n2 = vnoise(vec2(u * 14.0 - uTime * 9.5, ang * 2.5));
+        float streak = mix(0.55, 1.35, n1 * 0.65 + n2 * 0.35);
+        // Fresnel rim glow so the charred Vostok SA sphere stays clearly visible inside
+        float ndv = abs(dot(normalize(vNrm), normalize(vView)));
+        float fresnel = pow(1.0 - ndv, uOuter > 0.5 ? 1.6 : 1.35);
+        float noseCap = smoothstep(0.24, 0.0, u) * (uOuter > 0.5 ? 0.45 : 0.88);
+        float axial = smoothstep(1.0, 0.15, u);
+        float alpha = (mix(0.08, 0.92, fresnel) + noseCap) * axial * streak * uPow * (uOuter > 0.5 ? 0.55 : 0.92);
+        // Color: blazing white-yellow stagnation nose -> fiery orange sheath -> deep crimson-violet wake
+        vec3 cNose = vec3(1.0, 0.95, 0.78);
+        vec3 cMid  = vec3(1.0, 0.36, 0.04);
+        vec3 cTail = uOuter > 0.5 ? vec3(0.48, 0.07, 0.14) : vec3(0.75, 0.12, 0.02);
+        vec3 col = mix(cNose, cMid, smoothstep(0.02, 0.32, u));
+        col = mix(col, cTail, smoothstep(0.38, 0.92, u));
+        gl_FragColor = vec4(col * (1.2 + 0.5 * noseCap), clamp(alpha, 0.0, 0.95));
+      }`,
+  });
+  const m = new THREE.Mesh(geo, mat);
+  m.renderOrder = outer ? 23 : 24;
+  m.visible = false;
+  scene.add(m);
+  return m;
+}
+const plasmaSheath = makePlasmaSheath(1.28, -1.30, 3.8, 1.78, false);
+const plasmaWake = makePlasmaSheath(1.46, -1.48, 6.8, 2.55, true);
 const plasmaLight = new THREE.PointLight(0xff8840, 0, 300, 2);
 scene.add(plasmaLight);
 /* --- parachutes ------------------------------------------------------- *
@@ -1979,8 +2050,8 @@ new GLTFLoader().load('./assets/gagarin.glb', (g) => {
       if (m.isMeshStandardMaterial) m.envMapIntensity = 0.55;
       const mn = m.name || '';
       if (mn.indexOf('Visor') >= 0) {
-        m.transparent = true; m.opacity = 0.78; m.depthWrite = false;
-        m.envMapIntensity = 1.5; m.roughness = 0.06;
+        m.transparent = true; m.opacity = 0.24; m.depthWrite = false;
+        m.envMapIntensity = 1.6; m.roughness = 0.04;
       } else if (mn.indexOf('Mirror') >= 0) {
         m.envMapIntensity = 1.6;
       }
@@ -1989,6 +2060,14 @@ new GLTFLoader().load('./assets/gagarin.glb', (g) => {
   scene.add(cosmonaut);
 }, undefined, (err) => showErr('cosmonaut: ' + err));
 
+const _rigQ = new THREE.Quaternion();
+const _rigAx = new THREE.Vector3();
+function rotBoneModelAxis(b, ax, ay, az, angle) {
+  if (!b || !angle) return;
+  _rigAx.set(ax, ay, az).applyQuaternion(_rigQ.copy(b.userData.restQuaternion).invert()).normalize();
+  b.quaternion.multiply(_rigQ.setFromAxisAngle(_rigAx, angle));
+}
+
 function poseCosmonautRig(t) {
   const bone = (name) => gagBones[name] || gagBones[name.replace('.', '')];
   const seated = 1 - sstep(T_SEAT_SEP, T_SEAT_SEP + 0.003, t);
@@ -1996,19 +2075,32 @@ function poseCosmonautRig(t) {
     b.quaternion.copy(b.userData.restQuaternion);
     b.position.copy(b.userData.restPosition);
   }
-  for (const side of ['L', 'R']) {
+  const breath = Math.sin(NOW * 1.55) * 0.014;
+  bone('Spine')?.scale.set(1 + breath, 1 + breath * 0.5, 1 + breath * 0.6);
+  bone('Spine')?.rotateX(-0.08 * seated + Math.sin(NOW * 1.55) * 0.015);
+  bone('Spine')?.rotateY(Math.sin(NOW * 0.35) * 0.030);
+  for (const [sx, side] of [[1, 'L'], [-1, 'R']]) {
     bone(`Thigh.${side}`)?.rotateX(-1.28 * seated);
     bone(`Shin.${side}`)?.rotateX(1.28 * seated);
     bone(`Foot.${side}`)?.rotateX(0.10 * seated);
-    bone(`Forearm.${side}`)?.rotateX(-0.10 * seated + Math.sin(NOW * 0.7) * 0.018);
+    bone(`UpperArm.${side}`)?.rotateX(-0.18 * seated + Math.sin(NOW * 0.65 + sx) * 0.05);
+    bone(`Forearm.${side}`)?.rotateX(-0.32 * seated + Math.sin(NOW * 0.85 + sx * 0.8) * 0.09);
+    bone(`Hand.${side}`)?.rotateX(Math.sin(NOW * 1.1 + sx) * 0.08);
   }
-  bone('Spine')?.rotateX(-0.10 * seated);
   const visorOpen = sstep(T_GAG_TOUCH + 0.002, T_GAG_TOUCH + 0.010, t);
-  bone('Visor')?.position.add(new THREE.Vector3(0, 0.08 * visorOpen, -0.28 * visorOpen));
-  bone('Head')?.rotateX(Math.sin(NOW * 0.53) * 0.025);
-  bone('Head')?.rotateZ(Math.sin(NOW * 0.41) * 0.060);
-  const breath = Math.sin(NOW * 1.45) * 0.007;
-  bone('Spine')?.scale.set(1 + breath, 1, 1 + breath);
+  rotBoneModelAxis(bone('Visor'), 1, 0, 0, -1.32 * visorOpen);
+  bone('Head')?.rotateY(Math.sin(NOW * 0.55) * 0.16 + Math.sin(NOW * 1.15 + 0.7) * 0.06);
+  bone('Head')?.rotateX(Math.sin(NOW * 0.72 + 0.4) * 0.08);
+  bone('Head')?.rotateZ(Math.sin(NOW * 0.48 + 1.1) * 0.055);
+  const eyeYaw = Math.sin(NOW * 0.95 + 0.5) * 0.14 + Math.sin(NOW * 2.1) * 0.06;
+  const eyePitch = Math.sin(NOW * 0.8 + 1.2) * 0.07;
+  const blinkPhase = (NOW * 0.27 + 0.15) % 1.0;
+  const blink = blinkPhase < 0.065 ? Math.sin(Math.PI * blinkPhase / 0.065) : 0;
+  for (const side of ['L', 'R']) {
+    rotBoneModelAxis(bone(`Eye.${side}`), 0, 1, 0, eyeYaw);
+    rotBoneModelAxis(bone(`Eye.${side}`), 1, 0, 0, eyePitch);
+    rotBoneModelAxis(bone(`Eyelid.${side}`), 1, 0, 0, 0.88 * blink);
+  }
 }
 
 /* ejection seat with its small stabilising drogue: Gagarin left the SA in
@@ -2022,13 +2114,47 @@ const ejectSeat = new THREE.Group();
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     m.position.set(x, y, z); m.castShadow = true; ejectSeat.add(m); return m;
   };
-  addB(0.50, 0.72, 0.08, 0, 0.46, -0.26, gm);       // back
-  addB(0.28, 0.20, 0.10, 0, 0.82, -0.29, dm);       // headrest
-  addB(0.06, 0.62, 0.07, -0.26, 0.34, -0.22, dm);
-  addB(0.06, 0.62, 0.07, 0.26, 0.34, -0.22, dm);
+  addB(0.50, 0.72, 0.08, 0, 0.50, -0.29, gm);       // back (clear of pack)
+  addB(0.28, 0.22, 0.09, 0, 1.12, -0.30, dm);       // headrest (clear of helmet)
+  addB(0.06, 0.62, 0.07, -0.26, 0.38, -0.24, dm);
+  addB(0.06, 0.62, 0.07, 0.26, 0.38, -0.24, dm);
   ejectSeat.visible = false;
   scene.add(ejectSeat);
 }
+// Twin solid-fuel ejection seat rocket booster plumes (under the seat)
+const seatFlameMat = flameMaterial(0.32, 2.2, 0.45, 0.5);
+const seatFlames = [-0.15, 0.15].map((sx) => {
+  const g = new THREE.CylinderGeometry(0.11, 0.28, 2.2, 16, 1, true);
+  g.translate(0, -1.1, 0);
+  const m = new THREE.Mesh(g, seatFlameMat);
+  m.position.set(sx, 0.04, -0.20);
+  m.renderOrder = 22;
+  m.visible = false;
+  ejectSeat.add(m);
+  return m;
+});
+// Jettisonable Vostok Hatch #1 + dark open hatchway + pyrotechnic bolt flash
+const saHatch = new THREE.Mesh(
+  new THREE.SphereGeometry(1.155, 20, 12, 0, Math.PI * 2, 0, 0.44),
+  new THREE.MeshStandardMaterial({ color: 0x1c1a19, roughness: 0.78, metalness: 0.25, side: THREE.DoubleSide })
+);
+saHatch.visible = false;
+scene.add(saHatch);
+const saHatchHole = new THREE.Mesh(
+  new THREE.CircleGeometry(0.49, 24),
+  new THREE.MeshBasicMaterial({ color: 0x050506, side: THREE.DoubleSide })
+);
+saHatchHole.visible = false;
+scene.add(saHatchHole);
+const ejectFlashMat = new THREE.SpriteMaterial({
+  map: puffTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  color: new THREE.Color(1.0, 0.76, 0.32), opacity: 0,
+});
+const ejectFlash = new THREE.Sprite(ejectFlashMat);
+ejectFlash.renderOrder = 25;
+ejectFlash.visible = false;
+scene.add(ejectFlash);
+const T_SEAT_FIRE = T_EJECT + 0.0022;
 const seatChute = makeChute(1.05, false, 10, 1.7);
 function gagAltAt(t) { return 7 * (1 - sstep(T_EJECT, T_GAG_TOUCH, t)); }
 function tAtGagAlt(km) {
@@ -3028,26 +3154,28 @@ function applyTimeline(t, dt) {
     retroMat.uniforms.uWide.value = 1;              // it fires in vacuum
     retroMat.uniforms.uTime.value = NOW;
   }
-  /* re-entry plasma: a flickering glow on the leading face, a light on the
-     hardware, and a particle trail streaming backwards */
+  /* re-entry plasma: 3D bow-shock plasma sheath & outer ionized wake tightly
+     wrapping the ALWAYS-VISIBLE charred Vostok SA capsule */
   const plasma = sstep(88, 62, altKm) * (1 - sstep(18, 8, altKm)) * attBlend;
-  if (plasma > 0.72) {
-    for (const o of craftMeshes) o.visible = false;
-  }
-  plasmaGlow.visible = plasmaCore.visible = plasma > 0.01;
-  if (plasmaGlow.visible) {
-    const flick = 0.75 + 0.25 * Math.sin(NOW * 31) * Math.sin(NOW * 17.3);
-    plasmaGlow.position.copy(vehPos).addScaledVector(_landAxis, -1.9 * capScaleNow);
-    plasmaGlow.scale.setScalar((4.8 + 1.5 * flick) * capScaleNow);
-    plasmaMat.opacity = plasma * flick * 0.68;
-    plasmaCore.position.copy(vehPos).addScaledVector(_landAxis, -1.35 * capScaleNow);
-    plasmaCore.scale.setScalar((2.7 + 0.9 * flick) * capScaleNow);
-    plasmaCoreMat.opacity = plasma * (0.65 + 0.25 * flick);
-    plasmaLight.position.copy(plasmaGlow.position);
-    plasmaLight.intensity = plasma * flick * 110 * capScaleNow;
+  plasmaSheath.visible = plasmaWake.visible = plasma > 0.01;
+  if (plasmaSheath.visible) {
+    const flick = 0.85 + 0.15 * Math.sin(NOW * 29) * Math.sin(NOW * 17.3);
+    // Center the bow-shock cup directly on the SA sphere (~1.12 units above SA/PA interface)
+    _a.copy(vehPos).addScaledVector(_landAxis, 1.12 * capScaleNow);
+    plasmaSheath.position.copy(_a);
+    plasmaSheath.quaternion.copy(_qAtt);
+    plasmaSheath.scale.setScalar(capScaleNow * (0.98 + 0.03 * flick));
+    plasmaSheath.material.uniforms.uTime.value = NOW;
+    plasmaSheath.material.uniforms.uPow.value = plasma * flick;
+    plasmaWake.position.copy(_a);
+    plasmaWake.quaternion.copy(_qAtt);
+    plasmaWake.scale.setScalar(capScaleNow * (1.0 + 0.04 * flick));
+    plasmaWake.material.uniforms.uTime.value = NOW;
+    plasmaWake.material.uniforms.uPow.value = plasma * flick;
+    plasmaLight.position.copy(_a).addScaledVector(_landAxis, -1.55 * capScaleNow);
+    plasmaLight.intensity = plasma * flick * 160 * capScaleNow;
   } else {
     plasmaLight.intensity = 0;
-    plasmaCoreMat.opacity = 0;
   }
   /* the capsule's white canopy: reefed open over a moment, swaying gently;
      after touchdown it collapses and lies as a heap of white cloth beside
@@ -3078,14 +3206,44 @@ function applyTimeline(t, dt) {
     ud.dome.material.opacity = 1;
     ud.lines.material.opacity = 0.90 * (1 - sstep(0.02, 0.45, capCollapse));
   }
-  /* --- Gagarin's own descent: ejected at ~7 km in the seat, hangs upright
-     under his orange canopies with a gentle pendulum sway, lands feet-first
-     on the ploughed field and stays on his feet facing the capsule --- */
-  const gagK = sstep(T_EJECT, T_EJECT + 0.006, t);
+  /* --- Gagarin's own descent: 7 km pyrotechnic Hatch #1 blow (T_EJECT),
+     ~2 s delay, then solid-rocket seat ejection (T_SEAT_FIRE), seat separation
+     at 4 km, twin orange canopies, and touchdown on the Saratov steppe --- */
+  const hatchT = (t - T_EJECT) / 0.0022;
+  const saCenterY = vehPos.y + 1.12;
+  saHatchHole.visible = t >= T_EJECT && t < T_TOUCH + 0.02;
+  if (saHatchHole.visible) {
+    saHatchHole.position.set(vehPos.x + LAND_SIDE.x * 1.14, saCenterY, vehPos.z + LAND_SIDE.z * 1.14);
+    saHatchHole.lookAt(vehPos.x + LAND_SIDE.x * 3.0, saCenterY, vehPos.z + LAND_SIDE.z * 3.0);
+  }
+  saHatch.visible = t >= T_EJECT - 0.002 && t < T_EJECT + 0.014;
+  if (saHatch.visible) {
+    if (hatchT <= 0) {
+      saHatch.position.set(vehPos.x, saCenterY, vehPos.z);
+      saHatch.quaternion.setFromUnitVectors(UP, LAND_SIDE);
+    } else {
+      saHatch.position.set(
+        vehPos.x + LAND_SIDE.x * (hatchT * 6.5),
+        saCenterY + hatchT * 2.8 - hatchT * hatchT * 1.6,
+        vehPos.z + LAND_SIDE.z * (hatchT * 6.5));
+      saHatch.rotation.set(hatchT * 2.4, hatchT * 3.1, hatchT * 1.8);
+    }
+  }
+  const flHatch = t >= T_EJECT ? (1 - sstep(T_EJECT, T_EJECT + 0.0014, t)) : 0;
+  const flSeat = t >= T_SEAT_FIRE ? (1 - sstep(T_SEAT_FIRE, T_SEAT_FIRE + 0.0018, t)) : 0;
+  const flEject = Math.max(flHatch, flSeat);
+  ejectFlash.visible = flEject > 0.02;
+  if (ejectFlash.visible) {
+    ejectFlash.position.set(vehPos.x + LAND_SIDE.x * 1.35, saCenterY + 0.1, vehPos.z + LAND_SIDE.z * 1.35);
+    ejectFlash.scale.setScalar(1.2 + flEject * 3.6);
+    ejectFlashMat.opacity = flEject * 0.92;
+  }
+
+  const gagK = sstep(T_SEAT_FIRE, T_SEAT_FIRE + 0.003, t);
   const gagTouchK = sstep(T_GAG_TOUCH, T_GAG_TOUCH + 0.006, t);
   const airborneK = 1 - sstep(T_GAG_TOUCH - 0.002, T_GAG_TOUCH + 0.004, t);
   if (cosmonaut) {
-    cosmonaut.visible = gagK > 0.01;
+    cosmonaut.visible = t >= T_SEAT_FIRE;
     if (cosmonaut.visible) {
       gagPose(t, _landPos);
       cosmonaut.position.copy(_landPos);
@@ -3160,10 +3318,13 @@ function applyTimeline(t, dt) {
     ud.dome.material.opacity = 1;
     ud.lines.material.opacity = 0.85 * (1 - sstep(0.02, 0.38, resCollapse));
   }
-  /* ejection seat + drogue: falls away at about 4 km (T_SEAT_SEP) */
-  if (cosmonaut && cosmonaut.visible && t > T_EJECT && t < T_SEAT_SEP + 0.012) {
+  /* ejection seat + twin solid-fuel rocket flames + drogue: rockets out at
+     T_SEAT_FIRE and falls away at about 4 km (T_SEAT_SEP) */
+  if (cosmonaut && cosmonaut.visible && t >= T_SEAT_FIRE && t < T_SEAT_SEP + 0.012) {
     const seated = 1 - sstep(T_SEAT_SEP - 0.001, T_SEAT_SEP + 0.002, t);
     const fall = sstep(T_SEAT_SEP, T_SEAT_SEP + 0.012, t);
+    const burn = sstep(T_SEAT_FIRE, T_SEAT_FIRE + 0.0008, t) *
+                 (1 - sstep(T_SEAT_FIRE + 0.0038, T_SEAT_FIRE + 0.0055, t));
     const gp = cosmonaut.position;
     ejectSeat.visible = true;
     ejectSeat.quaternion.copy(cosmonaut.quaternion);
@@ -3171,19 +3332,25 @@ function applyTimeline(t, dt) {
       gp.x + LAND_FD.x * fall * 5.0,
       gp.y + 0.22 - fall * (5.0 + 30.0 * fall),
       gp.z + LAND_FD.z * fall * 5.0);
-    ejectSeat.rotateX(fall * 0.9);
-    seatChute.visible = seated > 0.04;
+    ejectSeat.rotateX(-0.42 * burn + fall * 0.9);
+    seatFlameMat.uniforms.uT.value = burn;
+    seatFlameMat.uniforms.uWide.value = 0.25;
+    seatFlameMat.uniforms.uTime.value = NOW;
+    for (const sf of seatFlames) sf.visible = burn > 0.02;
+    const drogK = sstep(T_SEAT_FIRE + 0.0042, T_SEAT_FIRE + 0.0062, t);
+    seatChute.visible = seated > 0.04 && drogK > 0.02;
     if (seatChute.visible) {
       seatChute.position.set(ejectSeat.position.x + LAND_FD.x * 0.55,
                              ejectSeat.position.y + 1.15,
                              ejectSeat.position.z + LAND_FD.z * 0.55);
-      seatChute.scale.setScalar(lerp(0.35, 1, sstep(T_EJECT, T_EJECT + 0.004, t)));
+      seatChute.scale.setScalar(lerp(0.35, 1, drogK));
       seatChute.userData.dome.material.opacity = 0.95 * seated;
       seatChute.userData.lines.material.opacity = 0.85 * seated;
       seatChute.rotation.z = Math.sin(NOW * 2.1) * 0.05;
     }
   } else if (ejectSeat.visible) {
     ejectSeat.visible = false; seatChute.visible = false;
+    for (const sf of seatFlames) sf.visible = false;
   }
   /* contact shadows: fade in as the capsule and Gagarin approach the
      steppe, then sit under them at touchdown */

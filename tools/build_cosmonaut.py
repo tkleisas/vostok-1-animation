@@ -78,37 +78,47 @@ def make_materials():
     mk('Suit_Dark', (0.58, 0.115, 0.014), 0.78, nrm='fabric_normal.png', ns=0.22)
     mk('Glove_Orange', (0.72, 0.14, 0.016), 0.74, nrm='fabric_normal.png', ns=0.20)
     mk('Glove_Leather', (0.135, 0.105, 0.078), 0.55, nrm='leather_normal.png', ns=0.22)
-    mk('Skin', (0.68, 0.43, 0.30), 0.52)
-    mk('Flight_Cap', (0.72, 0.70, 0.64), 0.88, nrm='fabric_normal.png', ns=0.18)
-    mk('Eye_White', (0.82, 0.80, 0.74), 0.28)
-    mk('Eye_Iris', (0.16, 0.095, 0.045), 0.26)
-    mk('Eye_Pupil', (0.003, 0.004, 0.004), 0.18)
-    mk('Eye_Catchlight', (0.95, 0.98, 1.0), 0.10)
-    mk('Eyebrow', (0.12, 0.075, 0.040), 0.85, alpha=1.0)
-    mk('Helmet_White', (0.88, 0.88, 0.84), 0.26)
-    mk('Helmet_Frame', (0.48, 0.50, 0.51), 0.30, 0.55)
-    mk('Visor_Glass', (0.035, 0.042, 0.038), 0.06, 0.0, alpha=0.78)
+    mk('Skin', (0.68, 0.43, 0.30), 0.50)
+    mk('Flight_Cap', (0.82, 0.80, 0.74), 0.88, nrm='fabric_normal.png', ns=0.16)
+    mk('Eye_Ball', (1.0, 1.0, 1.0), 0.08)
+    mk('Eyelid_Skin', (0.48, 0.28, 0.19), 0.54)
+    mk('Eyebrow', (0.11, 0.068, 0.038), 0.85, alpha=1.0)
+    mk('Helmet_White', (0.89, 0.89, 0.86), 0.22)
+    mk('Helmet_Liner', (0.045, 0.048, 0.052), 0.85)
+    mk('Helmet_Frame', (0.55, 0.57, 0.59), 0.26, 0.72)
+    mk('Visor_Glass', (0.04, 0.05, 0.055), 0.04, 0.0, alpha=0.22)
     mk('Boot_Leather', (0.026, 0.021, 0.017), 0.40, nrm='leather_normal.png', ns=0.30)
     mk('Boot_Strap', (0.018, 0.014, 0.012), 0.5)
     mk('Webbing', (0.36, 0.35, 0.31), 0.90, nrm='fabric_normal.png', ns=0.32)
     mk('Webbing_Dark', (0.20, 0.20, 0.18), 0.90)
     mk('Pack', (0.40, 0.39, 0.32), 0.92, nrm='fabric_normal.png', ns=0.28)
-    mk('Metal_Steel', (0.52, 0.53, 0.55), 0.32, 0.90)
-    mk('Rubber_Dark', (0.045, 0.048, 0.055), 0.78)
-    mk('Red_Accent', (0.68, 0.045, 0.028), 0.48)
+    mk('Metal_Steel', (0.58, 0.60, 0.63), 0.26, 0.92)
+    mk('Rubber_Dark', (0.038, 0.040, 0.046), 0.78)
+    mk('Red_Accent', (0.62, 0.022, 0.015), 0.42)
     mk('Blue_Accent', (0.05, 0.14, 0.30), 0.52)
     mk('Mirror', (0.86, 0.89, 0.93), 0.08, 1.0)
-    mk('Headset', (0.075, 0.048, 0.03), 0.62)
-    for name, filename in (('Skin', 'face_diffuse.png'), ('Eyebrow', 'eyebrow.png')):
+    mk('Headset', (0.065, 0.060, 0.055), 0.55)
+    for name, filename in (('Skin', 'face_diffuse.png'), ('Eyebrow', 'eyebrow.png'),
+                           ('Eye_Ball', 'eye_diffuse.png')):
         m = mats[name]
         nt = m.node_tree
         tex = nt.nodes.new('ShaderNodeTexImage')
         tex.image = bpy.data.images.load(os.path.join(TEX_SUIT, filename))
         nt.links.new(tex.outputs['Color'], nt.nodes['Principled BSDF'].inputs['Base Color'])
         if name == 'Eyebrow':
+            # darken eyebrow texture slightly so Gagarin's eyebrows read clearly in close-ups
+            hsv = nt.nodes.new('ShaderNodeHueSaturation')
+            hsv.inputs['Value'].default_value = 0.38
+            hsv.inputs['Saturation'].default_value = 1.15
+            nt.links.new(tex.outputs['Color'], hsv.inputs['Color'])
+            nt.links.new(hsv.outputs['Color'], nt.nodes['Principled BSDF'].inputs['Base Color'])
             nt.links.new(tex.outputs['Alpha'], nt.nodes['Principled BSDF'].inputs['Alpha'])
             m.surface_render_method = 'DITHERED'
-    mats['Helmet_White'].node_tree.nodes['Principled BSDF'].inputs['Coat Weight'].default_value = 0.28
+    mats['Helmet_White'].node_tree.nodes['Principled BSDF'].inputs['Coat Weight'].default_value = 0.35
+    mats['Eye_Ball'].node_tree.nodes['Principled BSDF'].inputs['Coat Weight'].default_value = 1.0
+    mats['Eye_Ball'].node_tree.nodes['Principled BSDF'].inputs['Coat Roughness'].default_value = 0.03
+    mats['Visor_Glass'].node_tree.nodes['Principled BSDF'].inputs['Coat Weight'].default_value = 1.0
+    mats['Visor_Glass'].node_tree.nodes['Principled BSDF'].inputs['Coat Roughness'].default_value = 0.02
     mats['Suit_Orange'].node_tree.nodes['Principled BSDF'].inputs['Sheen Weight'].default_value = 0.16
     return mats
 
@@ -360,12 +370,22 @@ def build_body():
         if v.index not in groups['body'] or v.co.z < 1.20:
             continue
         p = v.co.copy()
-        cheek = math.exp(-((p.z - 1.335) / 0.060) ** 2)
-        jaw = math.exp(-((p.z - 1.285) / 0.038) ** 2)
+        cheek = math.exp(-((p.z - 1.330) / 0.058) ** 2)
+        jaw = math.exp(-((p.z - 1.282) / 0.038) ** 2)
         p.x *= 1.0 + 0.055 * cheek + 0.030 * jaw
-        if p.y < -0.085 and abs(p.x) < 0.040:
-            smile = math.exp(-((p.z - 1.307) / 0.018) ** 2)
-            p.z += 0.0035 * clamp(abs(p.x) / 0.029) * smile
+        # Subtle, natural warm smile (exact mouth height on 1.43m MPFB body is z ~ 1.268)
+        if p.y < -0.080:
+            ax = abs(p.x)
+            mouth_z = math.exp(-((p.z - 1.268) / 0.017) ** 2)
+            corner_x = sstep(0.008, 0.025, ax) * (1.0 - sstep(0.030, 0.050, ax))
+            sw = mouth_z * corner_x
+            p.z += 0.0048 * sw
+            p.y += 0.0022 * sw
+            p.x += (1.0 if p.x >= 0 else -1.0) * 0.0018 * sw
+            # Very subtle cheek lift
+            apple = math.exp(-((p.z - 1.298) / 0.018) ** 2) * math.exp(-((ax - 0.034) / 0.018) ** 2)
+            p.z += 0.0016 * apple
+            p.y -= 0.0010 * apple
         v.co = p
     baked.data.update()
     bpy.context.view_layer.update()
@@ -436,6 +456,9 @@ def main():
     suit_set = {i for i, co in enumerate(orig)
                 if i in body_set and i not in hand_set and i not in foot_set
                 and i not in head_set and co.z > 0.295}
+    # Clear all MakeHuman vertex groups now that we've extracted body_set/head_set/etc.,
+    # so bm.from_mesh(me) never carries stale dvert indices into our joined Cosmonaut rig!
+    human.vertex_groups.clear()
     lower_arms(me, orig)
     H = max(v.co.z for v in me.vertices)
     print('BODY H', round(H, 3))
@@ -549,35 +572,126 @@ def main():
     face_me = bpy.data.meshes.new('Face')
     bm.to_mesh(face_me); bm.free()
     face_me.materials.append(mats['Skin'])
-    face_me.materials.append(mats['Flight_Cap'])
     for p in face_me.polygons:
-        c = p.center
-        front_face = c.y < -0.035 and abs(c.x) < 0.058 and 1.230 < c.z < 1.385
-        p.material_index = 0 if front_face else 1
+        p.material_index = 0
         p.use_smooth = True
     face = bpy.data.objects.new('Face', face_me)
     bpy.context.scene.collection.objects.link(face)
     objs.append(face)
+
+    # snug cloth shlemofon (white flight cap) over scalp/forehead/cheeks with smooth hem
+    bm_cap = bmesh.new(); bm_cap.from_mesh(me); bm_cap.verts.ensure_lookup_table()
+    kill_cap = [f for f in bm_cap.faces if not all(v.index in head_set for v in f.verts)]
+    bmesh.ops.delete(bm_cap, geom=kill_cap, context='FACES')
+    bm_cap.normal_update()
+    # remove front face oval cleanly (open down through chin, framing forehead & cheeks)
+    kill_front = []
+    for f in bm_cap.faces:
+        c = f.calc_center_median()
+        if c.y < -0.036:
+            ex = c.x / 0.062
+            ez = (c.z - 1.312) / 0.086
+            if ex * ex + ez * ez < 1.0 or (c.z < 1.295 and abs(c.x) < 0.056 and c.y < -0.052):
+                kill_front.append(f)
+    bmesh.ops.delete(bm_cap, geom=kill_front, context='FACES')
+    bm_cap.normal_update()
+    for v in bm_cap.verts:
+        v.co += v.normal * 0.0038
+    bmesh.ops.smooth_vert(bm_cap, verts=list(bm_cap.verts), factor=0.4,
+                          use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    bm_cap.normal_update()
+    for f in bm_cap.faces:
+        f.smooth = True
+    box_uv_bm(bm_cap, lambda i: 0.055)
+    cap_me = bpy.data.meshes.new('FlightCap')
+    bm_cap.to_mesh(cap_me); bm_cap.free()
+    cap_me.materials.append(mats['Flight_Cap'])
+    for p in cap_me.polygons:
+        p.material_index = 0; p.use_smooth = True
+    flight_cap = bpy.data.objects.new('FlightCap', cap_me)
+    bpy.context.scene.collection.objects.link(flight_cap)
+    objs.append(flight_cap)
+
+    # anatomical UV-mapped eyeballs + upper eyelid blink shells (replace solid-white MPFB eyes)
     eye_part = dict(face_parts)['Eyes']
-    eb = Builder('EyeDetails', mats)
-    for sx in (-1, 1):
+    eye_centers = {}
+    for sx, side in ((1, 'L'), (-1, 'R')):
         points = [v.co for v in eye_part.data.vertices if (v.co.x > 0) == (sx > 0)]
         cx = (min(p.x for p in points) + max(p.x for p in points)) * 0.5
         cy = (min(p.y for p in points) + max(p.y for p in points)) * 0.5
         cz = (min(p.z for p in points) + max(p.z for p in points)) * 0.5
-        front = cy - 0.0136 - 0.0004
-        eb.sphere((cx, cy, cz), 0.0136, 'Eye_White', u=24, v=16)
-        eb.cyl((cx, front + 0.0002, cz), (cx, front - 0.0005, cz), 0.0052, 'Eye_Iris', 28)
-        eb.cyl((cx, front - 0.0005, cz), (cx, front - 0.0009, cz), 0.00225, 'Eye_Pupil', 24)
-        eb.sphere((cx - 0.0014, front - 0.0010, cz + 0.0016), 0.00075,
-                  'Eye_Catchlight', u=10, v=6)
-    eye_detail = eb.finish(uv=False)
-    objs.append(eye_detail)
+        eye_centers[side] = Vector((cx, cy, cz))
+
+        # eyeball sphere with front-projected realistic iris/pupil/sclera UV
+        bm_e = bmesh.new()
+        r_eye = 0.0132
+        res_e = bmesh.ops.create_uvsphere(bm_e, u_segments=32, v_segments=20, radius=r_eye,
+                                          matrix=Matrix.Translation((cx, cy - 0.0004, cz)))
+        uv_e = bm_e.loops.layers.uv.new('UVMap')
+        ec = Vector((cx, cy - 0.0004, cz))
+        for f in bm_e.faces:
+            f.smooth = True
+            for l in f.loops:
+                d = (l.vert.co - ec).normalized()
+                fwd = clamp(-d.y, -1.0, 1.0)
+                theta = math.acos(fwd)
+                rad = min(0.98, theta / (math.pi * 0.5))
+                rxz = math.hypot(d.x, d.z)
+                if rxz > 1e-6:
+                    u = 0.5 + 0.5 * rad * (d.x / rxz)
+                    v = 0.5 + 0.5 * rad * (d.z / rxz)
+                else:
+                    u, v = 0.5, 0.5
+                l[uv_e].uv = (u, v)
+        e_me = bpy.data.meshes.new(f'Eye_{side}')
+        bm_e.to_mesh(e_me); bm_e.free()
+        e_me.materials.append(mats['Eye_Ball'])
+        e_obj = bpy.data.objects.new(f'Eye_{side}', e_me)
+        bpy.context.scene.collection.objects.link(e_obj)
+        vg_e = e_obj.vertex_groups.new(name=f'Eye.{side}')
+        vg_e.add(list(range(len(e_me.vertices))), 1.0, 'REPLACE')
+        objs.append(e_obj)
+
+        # thin upper eyelid blink shell (rests tucked up inside upper socket; rotates down to blink)
+        bm_lid = bmesh.new()
+        r_lid = 0.0138
+        # hemisphere dome covering top-front quadrant, tucked up when open (z > 0.25*r_lid)
+        n_phi, n_th = 20, 8
+        lid_grid = []
+        for it in range(n_th + 1):
+            # elevation from 22 deg to 88 deg above horizontal
+            el = math.radians(22.0 + (88.0 - 22.0) * it / n_th)
+            row = []
+            for ip in range(n_phi + 1):
+                az = math.radians(-78.0 + 156.0 * ip / n_phi)
+                lx = r_lid * math.cos(el) * math.sin(az)
+                ly = -r_lid * math.cos(el) * math.cos(az)
+                lz = r_lid * math.sin(el)
+                row.append(bm_lid.verts.new((cx + lx, cy - 0.0004 + ly, cz + lz)))
+            lid_grid.append(row)
+        for it in range(n_th):
+            for ip in range(n_phi):
+                f = bm_lid.faces.new((lid_grid[it][ip], lid_grid[it][ip + 1],
+                                      lid_grid[it + 1][ip + 1], lid_grid[it + 1][ip]))
+                f.smooth = True
+        lid_me = bpy.data.meshes.new(f'Eyelid_{side}')
+        bm_lid.to_mesh(lid_me); bm_lid.free()
+        lid_me.materials.append(mats['Eyelid_Skin'])
+        lid_obj = bpy.data.objects.new(f'Eyelid_{side}', lid_me)
+        bpy.context.scene.collection.objects.link(lid_obj)
+        vg_l = lid_obj.vertex_groups.new(name=f'Eyelid.{side}')
+        vg_l.add(list(range(len(lid_me.vertices))), 1.0, 'REPLACE')
+        objs.append(lid_obj)
+
+    # remove solid-white MPFB Eyes object; keep only Eyebrows
     for name, part in face_parts:
+        if name == 'Eyes':
+            bpy.data.objects.remove(part, do_unlink=True)
+            continue
         part.data.materials.clear()
-        part.data.materials.append(mats['Eye_White' if name == 'Eyes' else 'Eyebrow'])
+        part.data.materials.append(mats['Eyebrow'])
         for p in part.data.polygons:
-            p.use_smooth = name == 'Eyes'
+            p.use_smooth = False
         objs.append(part)
 
     # ----------------------------------------------------------------- BOOTS
@@ -638,110 +752,225 @@ def main():
                       (lc.x + sx * 0.094, lc.y - 0.015, 0.36)], 0.006, 'Boot_Strap', seg=6)
 
     # ---------------------------------------------------------------- HELMET
-    HC = Vector((0.0, -0.048, 1.345))
-    HA, HB, HCZ = 0.156, 0.166, 0.172        # ellipsoid radii (x, y, z)
+    # Authentic Zvezda SK-1 helmet (matching reference photos):
+    # A snug spherical dome with a deep, wide "watermelon-slice" front cutout
+    # extending almost to the full outer width of the sphere (~±73 deg longitude),
+    # bordered by a riveted brushed-aluminum brow/face bezel, dark rubber seal,
+    # slim white neck ring with front pressure valve & oxygen hose elbow, and
+    # bold arched red "СССР" lettering on the crown above the brow.
+    HC = Vector((0.0, -0.042, 1.340))
+    HA, HB, HCZ = 0.138, 0.150, 0.156        # snug spherical/ellipsoidal dome radii
+    HINGE_Y, HINGE_Z = HC.y, HC.z            # internal visor hinge axis inside helmet dome
 
-    def helm_y(x, dz, scale=1.0):
-        a, b, c = HA * scale, HB * scale, HCZ * scale
-        q = max(0.03, 1.0 - (x / a) ** 2 - (dz / c) ** 2)
-        return HC.y - b * math.sqrt(q)
+    def cutout_dir(a, scale=1.0):
+        """Unit direction on the helmet sphere for the wide watermelon-slice cutout boundary.
+        lon=0 is front (-Y), lon=±pi/2 are left/right (±X), lat=+pi/2 is crown (+Z)."""
+        c, s = math.cos(a), math.sin(a)
+        # Wide spherical lune / watermelon-slice wedge: ±73 deg wide, +32 deg brow to -40 deg chin
+        lon = clamp(1.27 * scale * c, -1.48, 1.48)
+        lat = clamp((-0.05 + 0.62 * s - 0.06 * s * s) * scale, -1.15, 1.15)
+        cl = math.cos(lat)
+        return Vector((cl * math.sin(lon), -cl * math.cos(lon), math.sin(lat))).normalized()
+
+    def ellip_pt(d, scale=1.0):
+        return Vector((HC.x + HA * scale * d.x,
+                       HC.y + HB * scale * d.y,
+                       HC.z + HCZ * scale * d.z))
+
+    def shell_pt_from_cutout(a, u, scale=1.0):
+        """Parametric point on the helmet dome: u=0 is the exact watermelon-slice cutout rim,
+        u=1 is the back pole (+Y). Smoothly tucks at the very bottom into the neck collar."""
+        d0 = cutout_dir(a, 1.0)
+        d1 = Vector((0.0, 1.0, 0.0))
+        # Spherical linear interpolation (slerp) from cutout rim d0 to back pole d1
+        dot = clamp(d0.dot(d1), -0.999, 0.999)
+        om = math.acos(dot)
+        if om < 1e-4:
+            d = d0
+        else:
+            s0 = math.sin((1.0 - u) * om) / math.sin(om)
+            s1 = math.sin(u * om) / math.sin(om)
+            d = (d0 * s0 + d1 * s1).normalized()
+        p = ellip_pt(d, scale)
+        if p.z < 1.215:
+            p.z = 1.215 - (1.215 - p.z) * 0.25
+        return p
 
     hl = Builder('Helmet', mats)
-    # white shell: UV sphere ellipsoid, bottom cut away under the neck collar
-    M = Matrix.Translation(HC) @ Matrix.Diagonal((HA, HB, HCZ, 1.0))
-    res = bmesh.ops.create_uvsphere(hl.bm, u_segments=36, v_segments=22, radius=1.0, matrix=M)
-    fs = set(f for v in res['verts'] for f in v.link_faces)
+    seg_a = 64
+    rings_s = 22
     mi_w = hl.mi('Helmet_White')
-    for f in fs:
+    mi_in = hl.mi('Helmet_Liner')
+    mi_rub = hl.mi('Rubber_Dark')
+    mi_f = hl.mi('Helmet_Frame')
+
+    # Outer white spherical shell with wide watermelon-slice cutout
+    out_grid = []
+    for iu in range(rings_s + 1):
+        u = iu / rings_s
+        row = [hl.bm.verts.new(shell_pt_from_cutout(2 * math.pi * ia / seg_a, u, 1.0))
+               for ia in range(seg_a)]
+        out_grid.append(row)
+    back_out = hl.bm.verts.new(Vector((HC.x, HC.y + HB, HC.z)))
+    for iu in range(rings_s):
+        for ia in range(seg_a):
+            nia = (ia + 1) % seg_a
+            f = hl.bm.faces.new((out_grid[iu][ia], out_grid[iu][nia],
+                                 out_grid[iu + 1][nia], out_grid[iu + 1][ia]))
+            f.material_index = mi_w; f.smooth = True
+    for ia in range(seg_a):
+        nia = (ia + 1) % seg_a
+        f = hl.bm.faces.new((out_grid[-1][ia], out_grid[-1][nia], back_out))
         f.material_index = mi_w; f.smooth = True
-    # delete the lower cap where it meets the neck seal
-    hl.bm.verts.ensure_lookup_table()
-    low = [v for v in hl.bm.verts if v.co.z < 1.200]
-    bmesh.ops.delete(hl.bm, geom=low, context='VERTS')
 
-    # curved rounded-rectangle visor conforming to the helmet ellipsoid
-    RVX, RVZ = 0.118, 0.102
-    vs = 1.045
-    VCZ = HC.z - 0.008
+    # Dark inner helmet cavity liner (offset inward to leave internal visor pocket)
+    in_grid = []
+    for iu in range(rings_s + 1):
+        u = iu / rings_s
+        row = [hl.bm.verts.new(shell_pt_from_cutout(2 * math.pi * ia / seg_a, u, 0.895))
+               for ia in range(seg_a)]
+        in_grid.append(row)
+    back_in = hl.bm.verts.new(Vector((HC.x, HC.y + HB * 0.895, HC.z)))
+    for iu in range(rings_s):
+        for ia in range(seg_a):
+            nia = (ia + 1) % seg_a
+            f = hl.bm.faces.new((in_grid[iu][ia], in_grid[iu + 1][ia],
+                                 in_grid[iu + 1][nia], in_grid[iu][nia]))
+            f.material_index = mi_in; f.smooth = True
+    for ia in range(seg_a):
+        nia = (ia + 1) % seg_a
+        f = hl.bm.faces.new((in_grid[-1][ia], back_in, in_grid[-1][nia]))
+        f.material_index = mi_in; f.smooth = True
 
-    def visor_point(a, scale=1.0):
-        c, s = math.cos(a), math.sin(a)
-        power = 2.0 / 3.2
-        return (RVX * scale * math.copysign(abs(c) ** power, c),
-                RVZ * scale * math.copysign(abs(s) ** power, s))
-    rings_u = 6; seg_a = 30
+    # Bridge cutout rim cleanly with dark recessed rubber seal
+    for ia in range(seg_a):
+        nia = (ia + 1) % seg_a
+        f = hl.bm.faces.new((out_grid[0][ia], in_grid[0][ia], in_grid[0][nia], out_grid[0][nia]))
+        f.material_index = mi_rub; f.smooth = True
+
+    # Iconic SK-1 riveted metallic bezel strip & rubber gasket hugging the watermelon-slice cutout
+    def add_cutout_strip(profiles, mat_i):
+        """profiles: list of (cutout_scale, radial_shell_scale)."""
+        grid = []
+        for csc, rsc in profiles:
+            row = []
+            for ia in range(seg_a):
+                a = 2 * math.pi * ia / seg_a
+                d = cutout_dir(a, csc)
+                row.append(hl.bm.verts.new(ellip_pt(d, rsc)))
+            grid.append(row)
+        for k in range(len(profiles) - 1):
+            for ia in range(seg_a):
+                nia = (ia + 1) % seg_a
+                f = hl.bm.faces.new((grid[k][ia], grid[k + 1][ia],
+                                     grid[k + 1][nia], grid[k][nia]))
+                f.material_index = mat_i; f.smooth = True
+
+    # Recessed dark rubber visor gasket right inside the rim
+    add_cutout_strip([(0.92, 0.935), (0.95, 0.985), (0.985, 0.998)], mi_rub)
+    # Brushed-aluminum riveted metallic bezel band along the cutout edge (like Photo 1)
+    add_cutout_strip([(0.965, 0.996), (0.992, 1.016), (1.028, 1.016), (1.042, 0.998)], mi_f)
+    # 18 distinct dark-ringed rivets along the metallic bezel
+    for i in range(18):
+        a = 2 * math.pi * i / 18
+        d = cutout_dir(a, 1.008)
+        hl.sphere(ellip_pt(d, 1.020), 0.0028, 'Rubber_Dark', u=8, v=6)
+        hl.sphere(ellip_pt(d, 1.022), 0.0017, 'Metal_Steel', u=8, v=6)
+
+    # Slimmer, snug white neck collar + metallic locking ring right under chin (like Photo 1 & 2)
+    hl.loft([(1.158, 0.104, 0.112, 0.0), (1.174, 0.112, 0.120, 0.0), (1.198, 0.116, 0.124, 0.0),
+             (1.220, 0.114, 0.122, 0.0), (1.234, 0.108, 0.116, 0.0)],
+            'Helmet_White', seg=36, smooth=True, center_xy=(0.0, -0.036))
+    hl.ring((0.0, -0.036, 1.156), 0.106, 0.114, 0.009, 'Rubber_Dark', seg=36, tseg=8)
+    hl.ring((0.0, -0.036, 1.168), 0.111, 0.119, 0.0045, 'Helmet_Frame', seg=36, tseg=8)
+
+    # Iconic front collar pressure-relief valve (black surround + metallic conical dial)
+    hl.cyl((0.016, -0.142, 1.190), (0.016, -0.170, 1.186), 0.028, 'Rubber_Dark', 24)
+    hl.cyl((0.016, -0.170, 1.186), (0.016, -0.180, 1.184), 0.020, 'Metal_Steel', 24, r2=0.014)
+    # Right-collar (viewer's left) oxygen hose elbow + short corrugated hose
+    hl.cyl((-0.068, -0.128, 1.196), (-0.086, -0.152, 1.192), 0.015, 'Metal_Steel', 16)
+    hl.sphere((-0.086, -0.152, 1.192), 0.015, 'Metal_Steel', u=12, v=8)
+    hl.tube_path([(-0.086, -0.152, 1.192), (-0.090, -0.158, 1.145),
+                  (-0.088, -0.150, 1.075), (-0.084, -0.140, 1.015)],
+                 0.013, 'Rubber_Dark', seg=10)
+
+    # Subtle flush side pivot button on outer shell (hinge mechanism is internal, like Photo 1)
+    for sx in (-1, 1):
+        hl.cyl((sx * 0.134, HC.y - 0.012, HC.z - 0.010),
+               (sx * 0.141, HC.y - 0.012, HC.z - 0.010), 0.0085, 'Helmet_White', 16)
+        hl.cyl((sx * 0.141, HC.y - 0.012, HC.z - 0.010),
+               (sx * 0.1425, HC.y - 0.012, HC.z - 0.010), 0.0045, 'Helmet_Frame', 14)
+
+    # Separate internal sliding curved visor (glides cleanly inside the helmet shell pocket
+    # between outer dome 1.00 and inner liner 0.895; weighted 100% to Visor bone)
+    vb = Builder('VisorAssembly', mats)
+    vs = 0.955
+    rings_v = 8
     vgrid = []
-    mi_v = hl.mi('Visor_Glass')
-    for iu in range(1, rings_u + 1):
-        uu = iu / rings_u
+    mi_v = vb.mi('Visor_Glass')
+    d_center = Vector((0.0, -1.0, -0.05)).normalized()
+    center_v = vb.bm.verts.new(ellip_pt(d_center, vs))
+    for iu in range(1, rings_v + 1):
+        uu = iu / rings_v
         row = []
         for ia in range(seg_a):
             a = 2 * math.pi * ia / seg_a
-            x, dz = visor_point(a, uu)
-            y = helm_y(x, dz, vs) - 0.002
-            row.append(hl.bm.verts.new((HC.x + x, y, VCZ + dz)))
+            d_rim = cutout_dir(a, 0.985)
+            dot = clamp(d_center.dot(d_rim), -0.999, 0.999)
+            om = math.acos(dot)
+            if om < 1e-4:
+                d = d_center
+            else:
+                d = (d_center * math.sin((1.0 - uu) * om) + d_rim * math.sin(uu * om)) / math.sin(om)
+                d.normalize()
+            row.append(vb.bm.verts.new(ellip_pt(d, vs)))
         vgrid.append(row)
-    center_v = hl.bm.verts.new((HC.x, helm_y(0, 0, vs) - 0.002, VCZ))
-    def add_f(verts):
-        f = hl.bm.faces.new(verts); f.material_index = mi_v; f.smooth = True
     for ia in range(seg_a):
-        add_f((center_v, vgrid[0][ia], vgrid[0][(ia + 1) % seg_a]))
-    for iu in range(rings_u - 1):
+        f = vb.bm.faces.new((center_v, vgrid[0][ia], vgrid[0][(ia + 1) % seg_a]))
+        f.material_index = mi_v; f.smooth = True
+    for iu in range(rings_v - 1):
         for ia in range(seg_a):
             nia = (ia + 1) % seg_a
-            add_f((vgrid[iu][ia], vgrid[iu + 1][ia], vgrid[iu + 1][nia], vgrid[iu][nia]))
-
-    # slim visor rim following the same rounded-rectangle boundary
-    seg_f = 64; tseg = 10; tr = 0.0055
+            f = vb.bm.faces.new((vgrid[iu][ia], vgrid[iu + 1][ia],
+                                 vgrid[iu + 1][nia], vgrid[iu][nia]))
+            f.material_index = mi_v; f.smooth = True
+    # Slim internal sealing rim along the visor edge (visible as it slides down from brow)
+    mi_vf = vb.mi('Helmet_Frame')
+    tseg = 8; tr = 0.0032
     fgrid = []
-    for i in range(seg_f):
-        a = 2 * math.pi * i / seg_f
-        x, dz = visor_point(a, 1.035)
-        p = Vector((HC.x + x, helm_y(x, dz, 1.005) - 0.004, VCZ + dz))
-        # local frame: radial-ish in XZ plane and outward normal of ellipsoid
-        rad = Vector((x / HA ** 2, 0.0, dz / HCZ ** 2)).normalized()
-        outn = Vector((x / HA ** 2, (p.y - HC.y) / HB ** 2, dz / HCZ ** 2)).normalized()
-        side = outn.cross(rad)
-        if side.length < 1e-5:
-            side = Vector((0, 1, 0))
-        side.normalize()
+    for ia in range(seg_a):
+        a = 2 * math.pi * ia / seg_a
+        d_rim = cutout_dir(a, 0.985)
+        p = ellip_pt(d_rim, vs)
+        d_next = cutout_dir(a + 0.05, 0.985)
+        tang = (ellip_pt(d_next, vs) - p).normalized()
+        outn = Vector((d_rim.x / HA, d_rim.y / HB, d_rim.z / HCZ)).normalized()
+        rad = tang.cross(outn).normalized()
         row = []
         for j in range(tseg):
             b = 2 * math.pi * j / tseg
-            v = p + rad * (tr * math.cos(b)) + side * (tr * math.sin(b))
-            row.append(hl.bm.verts.new(v))
+            row.append(vb.bm.verts.new(p + rad * (tr * math.cos(b)) + outn * (tr * math.sin(b))))
         fgrid.append(row)
-    mi_f = hl.mi('Helmet_Frame')
-    for i in range(seg_f):
+    for ia in range(seg_a):
+        nia = (ia + 1) % seg_a
         for j in range(tseg):
-            a = fgrid[i][j]; b = fgrid[(i + 1) % seg_f][j]
-            c = fgrid[(i + 1) % seg_f][(j + 1) % tseg]; d = fgrid[i][(j + 1) % tseg]
-            f = hl.bm.faces.new((a, b, c, d)); f.material_index = mi_f; f.smooth = True
-    for i in range(20):
-        a = 2 * math.pi * i / 20
-        x, dz = visor_point(a, 1.065)
-        hl.sphere((x, helm_y(x, dz, 1.005) - 0.010, VCZ + dz), 0.0026, 'Metal_Steel', u=8, v=6)
+            nj = (j + 1) % tseg
+            f = vb.bm.faces.new((fgrid[ia][j], fgrid[nia][j], fgrid[nia][nj], fgrid[ia][nj]))
+            f.material_index = mi_vf; f.smooth = True
+    visor_obj = vb.finish(uv=False)
+    vg_v = visor_obj.vertex_groups.new(name='Visor')
+    vg_v.add(list(range(len(visor_obj.data.vertices))), 1.0, 'REPLACE')
+    objs.append(visor_obj)
 
-    # padded neck collar and metal locking ring
-    hl.loft([(1.150, 0.118, 0.127, 0.0), (1.165, 0.126, 0.135, 0.0), (1.195, 0.132, 0.140, 0.0),
-             (1.222, 0.126, 0.133, 0.0), (1.242, 0.112, 0.120, 0.0), (1.246, 0.097, 0.105, 0.0)],
-            'Helmet_White', seg=36, smooth=True, center_xy=(0.0, -0.03))
-    hl.ring((0.0, -0.03, 1.146), 0.120, 0.129, 0.013, 'Rubber_Dark', seg=32, tseg=8)
-    hl.ring((0.0, -0.03, 1.256), 0.110, 0.118, 0.010, 'Helmet_Frame', seg=36, tseg=8)
-    # visor hinge bosses and locking tabs
-    for sx in (-1, 1):
-        hl.cyl((sx * 0.136, -0.070, 1.392), (sx * 0.160, -0.070, 1.392), 0.023, 'Helmet_Frame', 18)
-        hl.cyl((sx * 0.160, -0.070, 1.392), (sx * 0.166, -0.070, 1.392), 0.011, 'Metal_Steel', 14)
-        hl.box((sx * 0.105, -0.180, 1.225), (0.018, 0.012, 0.012), 'Helmet_Frame')
-
-    # red "СССР" hand-painted on the forehead, conforming to the shell
+    # Bold arched red "СССР" hand-painted on the forehead dome above the wide cutout
     cu = bpy.data.curves.new('CCCPCurve', 'FONT')
     cu.body = 'СССР'
     cu.font = bpy.data.fonts.load(FONT)
-    cu.size = 0.074
+    cu.size = 0.088
+    cu.space_character = 1.08
     cu.align_x = 'CENTER'
     cu.align_y = 'CENTER'
-    cu.extrude = 0.0005
+    cu.extrude = 0.0006
     txt = bpy.data.objects.new('CCCPText', cu)
     bpy.context.scene.collection.objects.link(txt)
     txt.rotation_euler = (math.pi / 2, 0.0, 0.0)
@@ -751,30 +980,32 @@ def main():
     tme = bpy.data.meshes.new_from_object(txt.evaluated_get(dg))
     tme.transform(txt_mw)
     bpy.data.objects.remove(txt, do_unlink=True)
-    # wrap the lettering along the helmet's latitude/longitude above the visor
-    phi0 = 0.93
+    # wrap lettering smoothly across the white forehead dome right above the brow bezel
+    phi0 = 0.90
     for v in tme.vertices:
-        tx, tz = v.co.x, v.co.z * 0.95
-        th = tx / HA
-        ph = phi0 + tz / HCZ - 0.10 * (tx / HA) ** 2
-        v.co.x = HC.x + HA * math.cos(ph) * math.sin(th)
-        v.co.y = HC.y - HB * math.cos(ph) * math.cos(th) - 0.0035
-        v.co.z = HC.z + HCZ * math.sin(ph)
+        tx, tz = v.co.x, v.co.z * 0.94
+        th = tx / (HA * 1.02)
+        ph = phi0 + tz / HCZ - 0.08 * (tx / HA) ** 2
+        v.co.x = HC.x + (HA + 0.0020) * math.cos(ph) * math.sin(th)
+        v.co.y = HC.y - (HB + 0.0020) * math.cos(ph) * math.cos(th)
+        v.co.z = HC.z + (HCZ + 0.0020) * math.sin(ph)
     txt_me = tme
     txt_me.materials.append(mats['Red_Accent'])
     cccp = bpy.data.objects.new('CCCP', txt_me)
     bpy.context.scene.collection.objects.link(cccp)
     objs.append(cccp)
 
-    # flight-cap band, ear cups and microphone boom inside the visor
+    # Inner headset ear cups and twin symmetric microphone booms (matching both reference photos)
     hs = Builder('FaceGear', mats)
-    hs.ring((0.0, -0.052, 1.372), 0.083, 0.092, 0.0085, 'Flight_Cap', seg=32, tseg=8)
     for sx in (-1, 1):
-        hs.cyl((sx * 0.080, -0.050, 1.335), (sx * 0.104, -0.050, 1.335), 0.033, 'Headset', 20)
-        hs.cyl((sx * 0.102, -0.050, 1.335), (sx * 0.108, -0.050, 1.335), 0.025, 'Rubber_Dark', 18)
-    hs.tube_path([(0.098, -0.075, 1.315), (0.070, -0.118, 1.288), (0.032, -0.132, 1.282)],
-                 0.0045, 'Headset', seg=8)
-    hs.cyl((0.032, -0.132, 1.282), (0.020, -0.134, 1.280), 0.011, 'Rubber_Dark', 14)
+        hs.cyl((sx * 0.078, -0.046, 1.332), (sx * 0.098, -0.046, 1.332), 0.028, 'Headset', 20)
+        hs.cyl((sx * 0.096, -0.046, 1.332), (sx * 0.102, -0.046, 1.332), 0.022, 'Rubber_Dark', 18)
+        hs.tube_path([(sx * 0.084, -0.070, 1.294),
+                      (sx * 0.064, -0.112, 1.278),
+                      (sx * 0.032, -0.128, 1.276)],
+                     0.0034, 'Metal_Steel', seg=8)
+        hs.cyl((sx * 0.032, -0.128, 1.276), (sx * 0.025, -0.133, 1.276), 0.010, 'Rubber_Dark', 16)
+        hs.cyl((sx * 0.025, -0.133, 1.276), (sx * 0.023, -0.134, 1.276), 0.0078, 'Headset', 16)
 
     # -------------------------------------------------------------- GEAR BODY
     gb = Builder('Gear', mats)
@@ -922,10 +1153,10 @@ def main():
         gb.ring(tuple(wp - d * 0.024), 0.049, 0.049, 0.007, 'Glove_Orange', seg=22, tseg=8,
                 normal=tuple(d), axis_u=tuple(n1))
 
-    # covered front zipper and stitched thigh pockets
-    zip_pts = [(0.0, front_y(0.0, z, 0.030) - 0.003, z) for z in (0.82, 0.94, 1.07, 1.20, 1.27)]
+    # covered front zipper (stops cleanly below the neck collar) and stitched thigh pockets
+    zip_pts = [(0.0, front_y(0.0, z, 0.030) - 0.003, z) for z in (0.82, 0.94, 1.05, 1.135)]
     gb.tube_path(zip_pts, 0.004, 'Rubber_Dark', seg=6)
-    gb.box((0.009, front_y(0.009, 1.12, 0.036), 1.12), (0.012, 0.008, 0.027), 'Metal_Steel')
+    gb.box((0.009, front_y(0.009, 1.11, 0.036), 1.11), (0.012, 0.008, 0.027), 'Metal_Steel')
     for sx in (-1, 1):
         py = front_y(sx * 0.102, 0.585, 0.026)
         gb.box((sx * 0.102, py, 0.585), (0.098, 0.010, 0.130), 'Suit_Orange')
@@ -938,6 +1169,10 @@ def main():
     helmet = hl.finish(uv=True)
     boots = bt.finish(uv=True)
     facegear = hs.finish(uv=False)
+    # Tag head-unit objects explicitly so helmet collar, face, flight cap, mics & CCCP move 100% rigidly with Head
+    for head_obj in (face, flight_cap, helmet, cccp, facegear):
+        vg_h = head_obj.vertex_groups.new(name='Head')
+        vg_h.add(list(range(len(head_obj.data.vertices))), 1.0, 'REPLACE')
     objs += [helmet, boots, gear, facegear]
     # the MakeHuman base body was only a scaffold for the suit regions
     bpy.data.objects.remove(human, do_unlink=True)
@@ -987,7 +1222,12 @@ def main():
     bone('Pelvis', (0, 0, 0.70), (0, 0, 0.86), 'Root')
     bone('Spine', (0, 0, 0.86), (0, 0, 1.17), 'Pelvis')
     bone('Head', (0, 0, 1.17), (0, 0, 1.43), 'Spine')
-    bone('Visor', (-0.156, -0.070, 1.392), (0.156, -0.070, 1.392), 'Head')
+    # Visor pivot centered on the exact hinge axis (rotates cleanly up over crown)
+    bone('Visor', (0.0, HINGE_Y, HINGE_Z), (0.0, HINGE_Y - 0.14, HINGE_Z), 'Head')
+    for side in ('L', 'R'):
+        ec = eye_centers[side]
+        bone('Eye.' + side, ec, ec + Vector((0, -0.025, 0)), 'Head')
+        bone('Eyelid.' + side, ec, ec + Vector((0, -0.025, 0)), 'Head')
     for sx, side in ((1, 'L'), (-1, 'R')):
         bone('Thigh.' + side, (sx * 0.085, 0, 0.76), (sx * 0.085, 0, 0.43), 'Pelvis')
         bone('Shin.' + side, (sx * 0.085, 0, 0.43), (sx * 0.085, 0, 0.10), 'Thigh.' + side)
@@ -999,13 +1239,21 @@ def main():
         bone('Hand.' + side, hands[sx], hands[sx] + d * 0.075, 'Forearm.' + side)
     bpy.ops.object.mode_set(mode='OBJECT')
 
-    groups = {name: fig.vertex_groups.new(name=name) for name in arm_data.bones.keys()}
+    # Preserve pre-assigned exact vertex groups (Head parts, Visor, Eye.L/R, Eyelid.L/R)
+    special_names = {'Head', 'Visor', 'Eye.L', 'Eye.R', 'Eyelid.L', 'Eyelid.R'}
+    groups = {}
+    for name in arm_data.bones.keys():
+        groups[name] = fig.vertex_groups.get(name) or fig.vertex_groups.new(name=name)
+    special_indices = {groups[n].index for n in special_names}
+
     for v in fig.data.vertices:
+        if any(g.group in special_indices and g.weight > 0.5 for g in v.groups):
+            continue
         x, y, z = v.co.x / k + cx, v.co.y / k + cy, v.co.z / k + zmin
         ax = abs(x)
-        if z > 1.17:
+        if z > 1.225:
             groups['Head'].add([v.index], 1.0, 'REPLACE')
-        elif ax > 0.145 and z > 0.58:
+        elif ax > 0.145 and z > 0.56:
             side = 'L' if x > 0 else 'R'
             ez = elbows[1 if x > 0 else -1].z
             hz = hands[1 if x > 0 else -1].z
@@ -1019,7 +1267,7 @@ def main():
                 t = clamp((z - (ez - 0.04)) / 0.08)
                 groups['Forearm.' + side].add([v.index], 1.0 - t, 'REPLACE')
                 groups['UpperArm.' + side].add([v.index], t, 'REPLACE')
-        elif z < 0.79 and ax < 0.19:
+        elif z < 0.79 and (z < 0.56 or ax < 0.22):
             side = 'L' if x > 0 else 'R'
             if z < 0.13:
                 groups['Foot.' + side].add([v.index], 1.0, 'REPLACE')
@@ -1035,12 +1283,6 @@ def main():
             groups['Pelvis'].add([v.index], 1.0, 'REPLACE')
         else:
             groups['Spine'].add([v.index], 1.0, 'REPLACE')
-    visor_slot = next(i for i, m in enumerate(fig.data.materials) if m.name == 'Visor_Glass')
-    visor_vertices = {vi for p in fig.data.polygons if p.material_index == visor_slot for vi in p.vertices}
-    for vi in visor_vertices:
-        for group in fig.data.vertices[vi].groups:
-            fig.vertex_groups[group.group].add([vi], 0.0, 'REPLACE')
-        groups['Visor'].add([vi], 1.0, 'REPLACE')
     mod = fig.modifiers.new('GagarinRig', 'ARMATURE')
     mod.object = rig
     fig.parent = rig

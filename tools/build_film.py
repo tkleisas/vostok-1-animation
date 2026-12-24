@@ -204,7 +204,7 @@ def look_at(obj, target, roll=0.0):
     obj.rotation_quaternion = q
 
 
-def pose_gagarin(rig, t, seated=0.0, visor=0.0, motion=1.0):
+def pose_gagarin(rig, t, seated=0.0, visor=0.0, motion=1.0, look=(0.0, 0.0)):
     if rig is None or rig.type != 'ARMATURE':
         return
     for pb in rig.pose.bones:
@@ -213,20 +213,77 @@ def pose_gagarin(rig, t, seated=0.0, visor=0.0, motion=1.0):
         pb.location = (0.0, 0.0, 0.0)
         pb.scale = (1.0, 1.0, 1.0)
     bones = rig.pose.bones
-    breath = math.sin(t * 1.45) * 0.007 * motion
-    bones['Spine'].scale = (1.0 + breath, 1.0, 1.0 + breath)
-    bones['Spine'].rotation_euler.x = -0.10 * seated
-    bones['Head'].rotation_euler = (0.025 * math.sin(t * 0.53) * motion,
-                                    0.020 * math.sin(t * 0.37 + 0.8) * motion,
-                                    0.060 * math.sin(t * 0.41) * motion)
+
+    def rot_arm_axis(pb, axis_vec, angle):
+        rest_inv = rig.data.bones[pb.name].matrix_local.to_3x3().inverted()
+        ax = (rest_inv @ Vector(axis_vec)).normalized()
+        pb.rotation_mode = 'QUATERNION'
+        pb.rotation_quaternion = pb.rotation_quaternion @ Quaternion(ax, angle)
+
+    # Breathing & subtle torso sway
+    breath = math.sin(t * 1.55) * 0.014 * motion
+    bones['Spine'].scale = (1.0 + breath, 1.0 + breath * 0.6, 1.0 + breath * 0.5)
+    bones['Spine'].rotation_euler = (
+        -0.08 * seated + math.sin(t * 1.55) * 0.015 * motion,
+        math.sin(t * 0.45) * 0.025 * motion,
+        math.sin(t * 0.35) * 0.030 * motion,
+    )
+
+    # Expressive head turn, nod, and tilt (plus optional shot-specific look bias)
+    look_yaw, look_pitch = look
+    head_yaw = look_yaw + (0.16 * math.sin(t * 0.55) + 0.06 * math.sin(t * 1.15 + 0.7)) * motion
+    head_pitch = look_pitch + (0.08 * math.sin(t * 0.72 + 0.4) + 0.03 * math.sin(t * 1.55)) * motion
+    head_roll = (0.055 * math.sin(t * 0.48 + 1.1)) * motion
+    bones['Head'].rotation_mode = 'QUATERNION'
+    bones['Head'].rotation_quaternion = Quaternion((1.0, 0.0, 0.0, 0.0))
+    rot_arm_axis(bones['Head'], (0, 0, 1), head_yaw)
+    rot_arm_axis(bones['Head'], (1, 0, 0), head_pitch)
+    rot_arm_axis(bones['Head'], (0, 1, 0), head_roll)
+
+    # Hinged visor rotation cleanly up over forehead crown (no clipping through head)
     visor_open = clamp(-visor / 1.65)
-    visor_rest = rig.data.bones['Visor'].matrix_local.to_3x3()
-    bones['Visor'].location = visor_rest.inverted() @ Vector((0.0, 0.28 * visor_open, 0.08 * visor_open))
+    if 'Visor' in bones:
+        bones['Visor'].rotation_mode = 'QUATERNION'
+        bones['Visor'].rotation_quaternion = Quaternion((1.0, 0.0, 0.0, 0.0))
+        rot_arm_axis(bones['Visor'], (1, 0, 0), -1.32 * visor_open)
+
+    # Natural eye gaze saccades + periodic realistic blinking
+    eye_yaw = (look_yaw * 0.35 + 0.14 * math.sin(t * 0.95 + 0.5) + 0.06 * math.sin(t * 2.1)) * motion
+    eye_pitch = (look_pitch * 0.35 + 0.07 * math.sin(t * 0.8 + 1.2)) * motion
+    blink_cycle = (t * 0.27 + 0.15) % 1.0
+    blink = 0.0
+    if motion > 0.05 and blink_cycle < 0.065:
+        blink = math.sin(math.pi * blink_cycle / 0.065)
     for side in ('L', 'R'):
+        eb = bones.get('Eye.' + side)
+        if eb is not None:
+            eb.rotation_mode = 'QUATERNION'
+            eb.rotation_quaternion = Quaternion((1.0, 0.0, 0.0, 0.0))
+            rot_arm_axis(eb, (0, 0, 1), eye_yaw)
+            rot_arm_axis(eb, (1, 0, 0), eye_pitch)
+        lb = bones.get('Eyelid.' + side)
+        if lb is not None:
+            lb.rotation_mode = 'QUATERNION'
+            lb.rotation_quaternion = Quaternion((1.0, 0.0, 0.0, 0.0))
+            rot_arm_axis(lb, (1, 0, 0), 0.88 * blink)
+
+    # Legs & expressive arms/forearms
+    for sx, side in ((1, 'L'), (-1, 'R')):
         bones['Thigh.' + side].rotation_euler.x = -1.28 * seated
         bones['Shin.' + side].rotation_euler.x = 1.28 * seated
         bones['Foot.' + side].rotation_euler.x = 0.10 * seated
-        bones['Forearm.' + side].rotation_euler.x = -0.10 * seated + 0.018 * math.sin(t * 0.7) * motion
+        bones['UpperArm.' + side].rotation_euler = (
+            -0.18 * seated + 0.05 * math.sin(t * 0.65 + sx) * motion,
+            0.0,
+            sx * (0.04 * math.sin(t * 0.5 + 0.4) * motion),
+        )
+        bones['Forearm.' + side].rotation_euler = (
+            -0.32 * seated + 0.09 * math.sin(t * 0.85 + sx * 0.8) * motion,
+            0.0,
+            0.0,
+        )
+        if 'Hand.' + side in bones:
+            bones['Hand.' + side].rotation_euler.x = 0.08 * math.sin(t * 1.1 + sx) * motion
 
 
 # ------------------------------------------------------------------ worlds
@@ -917,46 +974,160 @@ sp_flame_e.location = (0, 0, 28.55)
 FL_RETRO = mat_flame('FlameRetro', 4.5)
 retro_flame = make_flame('RetroFlame', SETS['space'], FL_RETRO)
 retro_flame.hide_render = True
-plasma_mat = bpy.data.materials.new('PlasmaShell')
-plasma_mat.use_nodes = True
-_pnt = plasma_mat.node_tree
-_pnt.nodes.clear()
-_po = _pnt.nodes.new('ShaderNodeOutputMaterial')
-_pem = _pnt.nodes.new('ShaderNodeEmission')
-_pem.inputs['Color'].default_value = (1.0, 0.34, 0.05, 1)
-_pem.inputs['Strength'].default_value = 7.0
-_ptr = _pnt.nodes.new('ShaderNodeBsdfTransparent')
-_pm1 = _pnt.nodes.new('ShaderNodeLayerWeight'); _pm1.inputs['Blend'].default_value = 0.35
-_pr = _pnt.nodes.new('ShaderNodeValToRGB')
-_pr.color_ramp.elements[0].position = 0.0; _pr.color_ramp.elements[0].color = (0.020, 0.020, 0.020, 1)
-_pr.color_ramp.elements[1].position = 1.0; _pr.color_ramp.elements[1].color = (0.56, 0.56, 0.56, 1)
-_e = _pr.color_ramp.elements.new(0.55); _e.color = (0.16, 0.16, 0.16, 1)
-_pnt.links.new(_pm1.outputs['Fresnel'], _pr.inputs['Fac'])
-_pmx = _pnt.nodes.new('ShaderNodeMixShader')
-_pnt.links.new(_pr.outputs['Color'], _pmx.inputs['Fac'])
-_pnt.links.new(_ptr.outputs[0], _pmx.inputs[1])
-_pnt.links.new(_pem.outputs[0], _pmx.inputs[2])
-_pnt.links.new(_pmx.outputs[0], _po.inputs['Surface'])
-set_blend(plasma_mat)
-plasma_shell = prim(bpy.ops.mesh.primitive_uv_sphere_add, SETS['space'], segments=32, ring_count=18,
-                    radius=2.4)
-plasma_shell.name = 'PlasmaShell'
-plasma_shell.data.materials.append(plasma_mat)
-for p in plasma_shell.data.polygons:
-    p.use_smooth = True
-plasma_shell.visible_shadow = False
-plasma_shell.hide_render = True
-plasma_shell2 = prim(bpy.ops.mesh.primitive_uv_sphere_add, SETS['space'], segments=32, ring_count=18,
-                     radius=1.9)
-plasma_shell2.name = 'PlasmaShell2'
-plasma_shell2.data.materials.append(plasma_mat)
-for p in plasma_shell2.data.polygons:
-    p.use_smooth = True
-plasma_shell2.visible_shadow = False
-plasma_shell2.hide_render = True
+
+def make_plasma_mat(name, strength=10.0, core_alpha=0.14, rim_alpha=0.92, outer=False):
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    N, L = nt.nodes, nt.links
+    out = N.new('ShaderNodeOutputMaterial')
+    tr = N.new('ShaderNodeBsdfTransparent')
+    em = N.new('ShaderNodeEmission')
+    em.inputs['Strength'].default_value = strength
+
+    # UV: x = nose(0) -> tail(1), y = angle around circumference
+    uv = N.new('ShaderNodeTexCoord')
+    sep = N.new('ShaderNodeSeparateXYZ')
+    L.new(uv.outputs['UV'], sep.inputs['Vector'])
+
+    # Stretched animated 3D noise for hypersonic plasma streaks flowing nose->tail
+    mp = N.new('ShaderNodeMapping')
+    mp.name = 'PlasmaFlow'
+    mp.inputs['Scale'].default_value = (2.8, 2.8, 0.75 if not outer else 0.45)
+    L.new(uv.outputs['Object'], mp.inputs['Vector'])
+    ns = N.new('ShaderNodeTexNoise')
+    ns.inputs['Scale'].default_value = 3.2 if not outer else 2.2
+    ns.inputs['Detail'].default_value = 5.0
+    ns.inputs['Roughness'].default_value = 0.62
+    L.new(mp.outputs['Vector'], ns.inputs['Vector'])
+
+    # Color gradient from blazing white-yellow stagnation nose -> orange sheath -> crimson wake
+    col_ramp = N.new('ShaderNodeValToRGB')
+    el = col_ramp.color_ramp.elements
+    if not outer:
+        el[0].position = 0.0;  el[0].color = (1.0, 0.96, 0.80, 1.0)
+        el[1].position = 0.95; el[1].color = (0.55, 0.06, 0.01, 1.0)
+        e1 = el.new(0.18); e1.color = (1.0, 0.72, 0.24, 1.0)
+        e2 = el.new(0.45); e2.color = (1.0, 0.30, 0.03, 1.0)
+    else:
+        el[0].position = 0.0;  el[0].color = (1.0, 0.58, 0.16, 1.0)
+        el[1].position = 0.95; el[1].color = (0.35, 0.05, 0.12, 1.0)
+        e1 = el.new(0.32); e1.color = (0.95, 0.24, 0.03, 1.0)
+        e2 = el.new(0.68); e2.color = (0.62, 0.08, 0.04, 1.0)
+    L.new(sep.outputs['X'], col_ramp.inputs['Fac'])
+    L.new(col_ramp.outputs['Color'], em.inputs['Color'])
+
+    # Axial fade: strong at nose/shoulders, tapering smoothly into wake
+    ax_ramp = N.new('ShaderNodeValToRGB')
+    ael = ax_ramp.color_ramp.elements
+    ael[0].position = 0.0;  ael[0].color = (1.0, 1.0, 1.0, 1.0)
+    ael[1].position = 1.0;  ael[1].color = (0.0, 0.0, 0.0, 1.0)
+    ae1 = ael.new(0.28); ae1.color = (0.92, 0.92, 0.92, 1.0)
+    ae2 = ael.new(0.68); ae2.color = (0.35, 0.35, 0.35, 1.0)
+    L.new(sep.outputs['X'], ax_ramp.inputs['Fac'])
+
+    # Fresnel rim so silhouette wraps brightly around the visible charred capsule inside
+    lw = N.new('ShaderNodeLayerWeight')
+    lw.inputs['Blend'].default_value = 0.42 if not outer else 0.32
+    fr_ramp = N.new('ShaderNodeValToRGB')
+    fel = fr_ramp.color_ramp.elements
+    fel[0].position = 0.0; fel[0].color = (core_alpha, core_alpha, core_alpha, 1.0)
+    fel[1].position = 1.0; fel[1].color = (rim_alpha, rim_alpha, rim_alpha, 1.0)
+    fe1 = fel.new(0.55); fe1.color = (core_alpha * 1.8, core_alpha * 1.8, core_alpha * 1.8, 1.0)
+    L.new(lw.outputs['Facing'], fr_ramp.inputs['Fac'])
+
+    # Stagnation nose boost (u < 0.16 glows solidly right across the leading heat shield)
+    nose_ramp = N.new('ShaderNodeValToRGB')
+    nel = nose_ramp.color_ramp.elements
+    nel[0].position = 0.0;  nel[0].color = (0.78 if not outer else 0.42,) * 3 + (1.0,)
+    nel[1].position = 0.24; nel[1].color = (0.0, 0.0, 0.0, 1.0)
+    L.new(sep.outputs['X'], nose_ramp.inputs['Fac'])
+
+    add_fr = N.new('ShaderNodeMath'); add_fr.operation = 'ADD'; add_fr.use_clamp = True
+    L.new(fr_ramp.outputs['Color'], add_fr.inputs[0])
+    L.new(nose_ramp.outputs['Color'], add_fr.inputs[1])
+
+    # Modulate with flowing noise streaks (0.55 .. 1.35)
+    ns_map = N.new('ShaderNodeMapRange')
+    ns_map.inputs['From Min'].default_value = 0.25
+    ns_map.inputs['From Max'].default_value = 0.78
+    ns_map.inputs['To Min'].default_value = 0.45 if not outer else 0.25
+    ns_map.inputs['To Max'].default_value = 1.25
+    L.new(ns.outputs['Fac'], ns_map.inputs['Value'])
+
+    mul1 = N.new('ShaderNodeMath'); mul1.operation = 'MULTIPLY'
+    L.new(add_fr.outputs['Value'], mul1.inputs[0])
+    L.new(ax_ramp.outputs['Color'], mul1.inputs[1])
+    mul2 = N.new('ShaderNodeMath'); mul2.operation = 'MULTIPLY'; mul2.use_clamp = True
+    L.new(mul1.outputs['Value'], mul2.inputs[0])
+    L.new(ns_map.outputs['Result'], mul2.inputs[1])
+
+    mix = N.new('ShaderNodeMixShader')
+    L.new(mul2.outputs['Value'], mix.inputs['Fac'])
+    L.new(tr.outputs[0], mix.inputs[1])
+    L.new(em.outputs[0], mix.inputs[2])
+    L.new(mix.outputs[0], out.inputs['Surface'])
+    set_blend(m)
+    m.use_backface_culling = True
+    return m
+
+
+def make_plasma_sheath(name, col, mat, r_cap=1.28, z_nose=-1.30, z_tail=3.8, r_tail=1.82,
+                       seg=48, rings=26):
+    """Paraboloid/teardrop hypersonic bow-shock sheath wrapping a 1.15 m sphere.
+    Local -Z is the leading stagnation nose (aligned with velocity/lead vector);
+    local +Z streams aft into the wake."""
+    verts, faces, uvs = [], [], []
+    # Apex vertex at stagnation point
+    verts.append((0.0, 0.0, z_nose))
+    uvs.append((0.0, 0.5))
+    for ir in range(1, rings + 1):
+        u = ir / rings
+        # Smooth bow-shock profile: spherical cap around heat shield, then flared wake
+        if u < 0.35:
+            th = (u / 0.35) * (math.pi * 0.5)
+            z = z_nose + r_cap * (1.0 - math.cos(th))
+            r = r_cap * math.sin(th)
+        else:
+            w = (u - 0.35) / 0.65
+            z = (z_nose + r_cap) + (z_tail - (z_nose + r_cap)) * (w ** 1.15)
+            r = lerp(r_cap, r_tail, w ** 0.72)
+        for ia in range(seg):
+            a = 2.0 * math.pi * ia / seg
+            verts.append((r * math.cos(a), r * math.sin(a), z))
+            uvs.append((u, ia / seg))
+    for ia in range(seg):
+        faces.append((0, 1 + ia, 1 + (ia + 1) % seg))
+    for ir in range(rings - 1):
+        a0 = 1 + ir * seg
+        a1 = 1 + (ir + 1) * seg
+        for ia in range(seg):
+            ia2 = (ia + 1) % seg
+            faces.append((a0 + ia, a1 + ia, a1 + ia2, a0 + ia2))
+    ob = new_mesh(name, verts, faces, col, mat, uvs=uvs, smooth=True)
+    ob.visible_shadow = False
+    ob.hide_render = True
+    return ob
+
+
+plasma_mat = make_plasma_mat('PlasmaShell', strength=11.0, core_alpha=0.10, rim_alpha=0.92, outer=False)
+plasma_mat2 = make_plasma_mat('PlasmaShellOuter', strength=5.5, core_alpha=0.04, rim_alpha=0.62, outer=True)
+plasma_shell = make_plasma_sheath('PlasmaShell', SETS['space'], plasma_mat,
+                                  r_cap=1.28, z_nose=-1.30, z_tail=3.8, r_tail=1.78)
+plasma_shell2 = make_plasma_sheath('PlasmaShell2', SETS['space'], plasma_mat2,
+                                   r_cap=1.46, z_nose=-1.48, z_tail=6.8, r_tail=2.55)
+
+_pl_light_d = bpy.data.lights.new('PlasmaLight', 'POINT')
+_pl_light_d.energy = 0.0
+_pl_light_d.color = (1.0, 0.48, 0.14)
+_pl_light_d.shadow_soft_size = 0.8
+plasma_light = bpy.data.objects.new('PlasmaLight', _pl_light_d)
+SETS['space'].objects.link(plasma_light)
+plasma_light.hide_render = True
 
 POOL_PLASMA = PuffPool('PlasmaTrail', SETS['space'], os.path.join(FTEX, 'smoke_wisp.png'), 36,
-                       tint=(1.0, 0.72, 0.32), strength=3.2)
+                       tint=(1.0, 0.52, 0.14), strength=4.2)
 POOL_ICE = PuffPool('VentPuff', SETS['space'], os.path.join(FTEX, 'smoke_wisp.png'), 10,
                     tint=(0.85, 0.93, 1.0), strength=0.9)
 SP_SUNSPR = glow_sprite('SpaceSunGlow', SETS['space'], os.path.join(FTEX, 'sun_glow.png'),
@@ -1326,20 +1497,20 @@ lamp = prim(bpy.ops.mesh.primitive_cylinder_add, SETS['interior'], vertices=20, 
             depth=0.02, location=(-0.28, 0.25, Z_CEIL - 0.03))
 lamp.data.materials.append(mat_simple('IntLampMat', (1.0, 0.78, 0.5), 0.4, 0.0, em=3.0))
 
-# padded leather seat (rounded backrest, bolsters, headrest, harness straps)
+# padded leather seat (rounded backrest, bolsters, contoured headrest with helmet clearance)
 INT_SEAT = new_empty('IntSeatRoot', SETS['interior'])
 def _seat_part(name, loc, size, mat, bevel=0.04, seg=3):
     o = make_rounded_box(name, size, mat, bevel=bevel, seg=seg)
     o.parent = INT_SEAT
     o.location = loc
     return o
-_seat_part('SeatBack', (0, 0.15, 1.04), (0.44, 0.11, 0.62), M_LEATHER, 0.05, 4)
-_seat_part('SeatHead', (0, 0.14, 1.44), (0.30, 0.105, 0.21), M_LEATHER, 0.045, 4)
+_seat_part('SeatBack', (0, 0.29, 1.02), (0.44, 0.10, 0.58), M_LEATHER, 0.045, 4)
+_seat_part('SeatHead', (0, 0.28, 1.42), (0.30, 0.095, 0.21), M_LEATHER, 0.042, 4)
 for sx in (-1, 1):
-    _seat_part('SeatBolster', (sx * 0.205, 0.11, 1.04), (0.075, 0.13, 0.50), M_LEATHER_DK, 0.035, 3)
-    _seat_part('SeatStrap', (sx * 0.085, 0.088, 1.09), (0.036, 0.016, 0.52), M_CHUTE_LINE, 0.008, 2)
-_seat_part('SeatCushion', (0, -0.10, 0.74), (0.42, 0.40, 0.10), M_LEATHER, 0.045, 4)
-_seat_part('SeatBuckle', (0, 0.076, 1.02), (0.06, 0.02, 0.07), M_STEEL, 0.01, 2)
+    _seat_part('SeatBolster', (sx * 0.215, 0.22, 1.02), (0.075, 0.12, 0.48), M_LEATHER_DK, 0.035, 3)
+    _seat_part('SeatStrap', (sx * 0.085, 0.232, 1.06), (0.036, 0.014, 0.48), M_CHUTE_LINE, 0.007, 2)
+_seat_part('SeatCushion', (0, 0.02, 0.72), (0.42, 0.42, 0.10), M_LEATHER, 0.045, 4)
+_seat_part('SeatBuckle', (0, 0.220, 1.00), (0.06, 0.02, 0.07), M_STEEL, 0.01, 2)
 # keep seat near Yuri, against the wall behind the porthole side; hidden by default
 def _seat_show(v):
     INT_SEAT.hide_render = not v
@@ -1347,7 +1518,7 @@ def _seat_show(v):
         _o.hide_render = not v
 _seat_show(False)
 
-# Yuri interior copy: clear the visor & open the helmet's front so the face shows
+# Yuri interior copy (gagarin.glb already has a clean parametric SK-1 opening & hinged visor)
 INT_GAG, _int_gag_objs = import_glb(os.path.join(ASSETS, 'gagarin.glb'), SETS['interior'])
 yuri = INT_GAG['Cosmonaut']
 int_gag_rig = INT_GAG.get('GagarinRig')
@@ -1358,100 +1529,21 @@ for m in yuri.data.materials:
     if not b:
         continue
     if 'Skin' in mn:
-        b.inputs['Base Color'].default_value = (0.63, 0.40, 0.28, 1)
-        b.inputs['Roughness'].default_value = 0.52
-        try:
-            b.inputs['Emission Color'].default_value = (0.42, 0.25, 0.16, 1)
-            b.inputs['Emission Strength'].default_value = 0.06
-        except Exception:
-            pass
+        b.inputs['Roughness'].default_value = 0.48
     elif 'Helmet_White' in mn:
-        b.inputs['Base Color'].default_value = (0.80, 0.81, 0.80, 1)
-        b.inputs['Roughness'].default_value = 0.30
+        b.inputs['Base Color'].default_value = (0.85, 0.85, 0.83, 1)
+        b.inputs['Roughness'].default_value = 0.24
     elif 'Helmet_Frame' in mn:
-        b.inputs['Base Color'].default_value = (0.40, 0.42, 0.43, 1)
-        b.inputs['Roughness'].default_value = 0.34
-        b.inputs['Metallic'].default_value = 0.35
+        b.inputs['Base Color'].default_value = (0.50, 0.52, 0.54, 1)
+        b.inputs['Roughness'].default_value = 0.28
+        b.inputs['Metallic'].default_value = 0.65
     elif 'Suit_Orange' in mn:
-        b.inputs['Base Color'].default_value = (0.58, 0.078, 0.010, 1)
+        b.inputs['Base Color'].default_value = (0.62, 0.095, 0.012, 1)
     elif 'Suit_Dark' in mn or 'Glove_Orange' in mn:
-        b.inputs['Base Color'].default_value = (0.50, 0.070, 0.010, 1)
+        b.inputs['Base Color'].default_value = (0.52, 0.080, 0.012, 1)
     elif 'Headset' in mn:
-        b.inputs['Base Color'].default_value = (0.08, 0.075, 0.065, 1)
-        b.inputs['Roughness'].default_value = 0.75
-mats_y = yuri.data.materials
-white_slots = {i for i, m in enumerate(mats_y) if 'Helmet_White' in (m.name or '')}
-bm = bmesh.new()
-bm.from_mesh(yuri.data)
-# measure the scaled helmet shell from the mesh itself (GLB is normalised to 1.58 m)
-_xs, _ys, _zs = [], [], []
-for f in bm.faces:
-    if f.material_index in white_slots:
-        for v in f.verts:
-            if v.co.z > 1.25:
-                _xs.append(v.co.x); _ys.append(v.co.y); _zs.append(v.co.z)
-_hx0, _hx1 = min(_xs), max(_xs)
-_hy0, _hy1 = min(_ys), max(_ys)
-_hz1 = max(_zs)
-_hcx = 0.5 * (_hx0 + _hx1)
-_kh = (_hx1 - _hx0) / (2 * 0.156)
-_hcy = _hy1 - 0.166 * _kh
-_hcz = _hz1 - 0.172 * _kh
-_vcz = _hcz - 0.010 * _kh
-_vrx = 0.118 * _kh
-_vrz = 0.102 * _kh
-bm.faces.ensure_lookup_table()
-kill = []
-for f in bm.faces:
-    c = f.calc_center_median()
-    if f.material_index in white_slots:
-        opening = (abs((c.x - _hcx) / _vrx) ** 3.2 + abs((c.z - _vcz) / _vrz) ** 3.2) < 1.0
-        if c.y < _hcy - 0.02 and opening:
-            kill.append(f)
-bmesh.ops.delete(bm, geom=kill, context='FACES')
-bm.to_mesh(yuri.data); bm.free()
-yuri.data.update()
-
-# sculpted grey visor bezel + soft white padded liner hugging the opening (SK-1 style)
-M_BEZEL = mat_simple('Film_VisorBezel', (0.34, 0.36, 0.37), 0.32, 0.45)
-M_LINER = mat_simple('Film_VisorLiner', (0.76, 0.75, 0.69), 0.82, 0.0)
-yuri.data.materials.append(M_BEZEL); _bez_idx = len(yuri.data.materials) - 1
-yuri.data.materials.append(M_LINER); _lin_idx = len(yuri.data.materials) - 1
-_HAs, _HBs, _HCZs = 0.156 * _kh, 0.166 * _kh, 0.172 * _kh
-_VCz = _hcz - 0.010 * _kh
-_RVX, _RVZ = 0.118 * _kh, 0.102 * _kh
-
-
-def _add_visor_ring(rings, mat_idx, seg=64):
-    bmq = bmesh.new(); bmq.from_mesh(yuri.data)
-    grid = []
-    for sc, off in rings:
-        row = []
-        for i in range(seg):
-            a = 2 * math.pi * i / seg
-            c, s = math.cos(a), math.sin(a)
-            power = 2.0 / 3.2
-            x = _hcx + _RVX * sc * math.copysign(abs(c) ** power, c)
-            dz = _RVZ * sc * math.copysign(abs(s) ** power, s)
-            q = max(0.02, 1.0 - ((x - _hcx) / _HAs) ** 2 - (dz / _HCZs) ** 2)
-            y = _hcy - _HBs * math.sqrt(q) - off * _kh
-            row.append(bmq.verts.new((x, y, _VCz + dz)))
-        grid.append(row)
-    for k in range(len(rings) - 1):
-        for i in range(seg):
-            i2 = (i + 1) % seg
-            f = bmq.faces.new((grid[k][i], grid[k + 1][i], grid[k + 1][i2], grid[k][i2]))
-            f.material_index = mat_idx
-            f.smooth = True
-    bmq.to_mesh(yuri.data); bmq.free()
-    yuri.data.update()
-
-
-# slim grey bezel and padded inner lip around the curved sliding visor
-_add_visor_ring([(1.00, 0.004), (1.025, 0.008), (1.065, 0.009), (1.10, 0.006), (1.13, 0.001)],
-                _bez_idx)
-_add_visor_ring([(0.96, 0.003), (0.985, 0.006), (1.015, 0.007), (1.04, 0.004)],
-                _lin_idx)
+        b.inputs['Base Color'].default_value = (0.07, 0.065, 0.06, 1)
+        b.inputs['Roughness'].default_value = 0.65
 
 # lights & background
 sun_int = make_sun('SunInt', SETS['interior'])
@@ -1782,23 +1874,72 @@ bpy.context.view_layer.update()
 # SA radius approx 1.15 (sphere 2.3 m)
 sa_radius = 1.15
 
-# --- ejection seat + drogue ------------------------------------------------
+# --- jettisonable Hatch #1 + dark open hatchway on +X side of SA -----------
+def make_sa_hatch(name, col, r_sph=1.155, r_ang=0.45, seg=28, rings=8):
+    """Curved circular hatch cap centered on +X axis of the SA sphere."""
+    verts, faces = [], []
+    verts.append((r_sph, 0.0, 0.0))
+    for ir in range(1, rings + 1):
+        th = r_ang * (ir / rings)
+        x = r_sph * math.cos(th)
+        rr = r_sph * math.sin(th)
+        for ia in range(seg):
+            a = 2.0 * math.pi * ia / seg
+            verts.append((x, rr * math.cos(a), rr * math.sin(a)))
+    for ia in range(seg):
+        faces.append((0, 1 + ia, 1 + (ia + 1) % seg))
+    for ir in range(rings - 1):
+        a0 = 1 + ir * seg
+        a1 = 1 + (ir + 1) * seg
+        for ia in range(seg):
+            ia2 = (ia + 1) % seg
+            faces.append((a0 + ia, a1 + ia, a1 + ia2, a0 + ia2))
+    return new_mesh(name, verts, faces, col, M_CHAR, smooth=True)
+
+M_HATCH_DARK = mat_simple('Film_HatchHole', (0.012, 0.012, 0.014), 0.95)
+sa_hatch_hole = prim(bpy.ops.mesh.primitive_cylinder_add, LCOL, vertices=28,
+                     radius=0.49, depth=0.14, location=(1.09, 0.0, 0.0),
+                     rotation=(0.0, math.pi / 2, 0.0))
+sa_hatch_hole.name = 'LandSAHatchHole'
+sa_hatch_hole.data.materials.append(M_HATCH_DARK)
+sa_hatch_hole.parent = sa_root
+sa_hatch_hole.hide_render = True
+
+sa_hatch = make_sa_hatch('LandSAHatch', LCOL)
+sa_hatch.hide_render = True
+
+# --- ejection seat + solid-fuel rocket plumes + drogue ---------------------
 seat_root = new_empty('LandSeatRoot', LCOL)
 seat_parts = []
-for nm, loc, s in (('SeatBack', (0, 0.25, 0.55), (0.5, 0.1, 0.8)),
+for nm, loc, s in (('SeatBack', (0, 0.27, 0.55), (0.5, 0.10, 0.80)),
                    ('SeatPan', (0, 0.0, 0.06), (0.5, 0.5, 0.1)),
-                   ('SeatHead', (0, 0.27, 0.98), (0.28, 0.12, 0.24)),
+                   ('SeatHead', (0, 0.28, 1.02), (0.28, 0.10, 0.22)),
                    ('SeatPack', (0, 0.02, -0.10), (0.56, 0.56, 0.14))):
     ob = prim(bpy.ops.mesh.primitive_cube_add, LCOL, size=1.0, location=loc)
     ob.scale = s; ob.name = nm; ob.data.materials.append(M_DARK)
     ob.parent = seat_root
+FL_SEAT = mat_flame('FlameSeatEject', 7.5)
+seat_flames = []
+for sx in (-0.16, 0.16):
+    sf = make_flame(f'SeatFlame_{sx:+.2f}', LCOL, FL_SEAT)
+    sf.parent = seat_root
+    sf.location = (sx, 0.18, -0.16)
+    sf.rotation_euler = (math.pi, 0.0, 0.0)
+    sf.hide_render = True
+    seat_flames.append(sf)
 seat_drogue = make_canopy('LandSeatDrogue', 1.15, 1.9, os.path.join(FTEX, 'chute_white.png'),
                           gores=10, line_r=0.0045, seg=40, rings=8)
 seat_drogue['root'].parent = seat_root
 
-# landing puffs
+eject_flash = glow_sprite('LandEjectFlash', LCOL, os.path.join(FTEX, 'sun_glow.png'),
+                          tint=(1.0, 0.72, 0.28), strength=14.0)
+eject_flash['ob'].hide_render = True
+
+# landing puffs & solid-rocket ejection exhaust smoke
 POOL_DUST = PuffPool('LandDust', LCOL, os.path.join(FTEX, 'smoke_puff.png'), 26,
                      tint=(0.74, 0.64, 0.50), strength=1.0)
+POOL_EJECT = PuffPool('LandEjectSmoke', LCOL, os.path.join(FTEX, 'smoke_puff.png'), 32,
+                      tint=(0.94, 0.90, 0.84), strength=1.6)
 
 print('sets built. objects:', len(bpy.data.objects))
 
@@ -1828,33 +1969,83 @@ def _pw(tl, pts):
 
 
 def gag_h(tl):
-    return _pw(tl, [(-46, 46), (-36, 33), (-24, 20), (-13, 10.5), (-6, 4.0), (-2.2, 1.2), (0, 0)])
+    return _pw(tl, [(-49, 49), (-45, 45), (-38, 35), (-24, 20), (-13, 10.5), (-6, 4.0), (-2.2, 1.2), (0, 0)])
 
 
 def cap_h(tl):
     if tl >= -12:
         return 0.0
-    return 38.0 * (sstep(0, 1, clamp((-12 - tl) / 34.0)) ** 1.15)
+    return 44.0 * (sstep(0, 1, clamp((-12 - tl) / 37.0)) ** 1.15)
 
 
 def pose_landing(tl, cam_):
-    """tl = seconds relative to Gagarin's touchdown (0)."""
-    # ---- Gagarin ----
+    """tl = seconds relative to Gagarin's touchdown (0).
+    Historical 7 km ejection sequence:
+      tl = -46.8 : pyrotechnic Hatch #1 separation (flash + tumbling hatch)
+      tl = -45.3 : ~1.5 s delay, then solid-fuel ejection seat rockets fire!
+      tl = -45.3..-43.0 : Yuri in seat rockets cleanly out of open hatch with twin flames & smoke
+      tl = -43.0..-38.5 : seat drogue stabilizes; at -38.5 seat separates & orange main canopy opens
+      tl = -37.0..-34.5 : capsule white canopy opens below; reserve orange canopy opens at -36..-33
+    """
+    # ---- capsule (SA) ----
+    ch = cap_h(tl)
+    sa_pos = Vector((0.0, 0.0, GZ + 1.12 + ch))
+    sa_root.location = sa_pos
+    tlc = tl + 12.0          # seconds since SA touchdown
+    tip = sstep(0.4, 1.8, tlc) if tlc > 0 else 0.0
+    sa_root.rotation_mode = 'XYZ'
+    sa_root.rotation_euler = (-1.12 * tip, 0.15 * tip, 0.25 * tip)
+
+    # ---- Hatch #1 pyrotechnic separation at tl = -46.8 ----
+    t_hatch = tl - (-46.8)
+    sa_hatch_hole.hide_render = t_hatch < 0.0
+    if -50.0 < tl < -35.0:
+        sa_hatch.hide_render = False
+        if t_hatch <= 0.0:
+            sa_hatch.location = sa_pos
+            sa_hatch.rotation_mode = 'XYZ'
+            sa_hatch.rotation_euler = sa_root.rotation_euler
+        else:
+            sa_hatch.location = sa_pos + Vector((
+                10.5 * t_hatch,
+                -1.8 * t_hatch,
+                4.2 * t_hatch - 4.8 * t_hatch * t_hatch,
+            ))
+            sa_hatch.rotation_mode = 'XYZ'
+            sa_hatch.rotation_euler = (3.8 * t_hatch, 5.2 * t_hatch, 2.4 * t_hatch)
+    else:
+        sa_hatch.hide_render = True
+
+    # ---- Gagarin ejection trajectory: inside SA before -45.3, rockets out at -45.3 ----
+    t_ej = tl - (-45.3)
     gh = gag_h(tl)
-    gp = Vector((GAG_X + 14.0 * (clamp((0 - tl) / 46.0, 0, 1) ** 1.1),
-                 0.4 * math.sin(tl * 0.35) * (1 if tl < 0 else 0), GZ + 0.02 + gh))
+    gp_glide = Vector((GAG_X + 14.0 * (clamp((0 - tl) / 46.0, 0, 1) ** 1.1),
+                       0.4 * math.sin(tl * 0.35) * (1 if tl < 0 else 0), GZ + 0.02 + gh))
+    if t_ej <= 0.0:
+        gp = sa_pos + Vector((0.4, 0.0, -0.6))
+        land_gag_root.hide_render = True
+    else:
+        land_gag_root.hide_render = False
+        # Rocket launch from open +X hatchway smoothly blending into parachute glide
+        out_k = sstep(0.0, 3.6, t_ej)
+        arc_z = 3.0 * math.sin(math.pi * clamp(t_ej / 3.8, 0.0, 1.0)) * (1.0 - sstep(2.5, 4.5, t_ej))
+        start_p = sa_pos + Vector((0.95, 0.0, -0.20))
+        gp = vlerp(start_p, gp_glide, out_k) + Vector((0.0, 0.0, arc_z))
     land_gag_root.location = gp
+
     air = 1.0 if tl < -0.1 else max(0.0, 1.0 - (tl + 0.1) / 0.5)
     sw = 0.05 * air
+    # Pitch back slightly along the rocket thrust axis during ejection burn
+    burn_k = sstep(0.0, 0.25, t_ej) * (1.0 - sstep(2.0, 2.7, t_ej))
     land_gag_root.rotation_mode = 'XYZ'
-    land_gag_root.rotation_euler = (math.sin(tl * 1.2) * sw * 0.6, math.sin(tl * 1.02 + 1.2) * sw,
+    land_gag_root.rotation_euler = (math.sin(tl * 1.2) * sw * 0.6,
+                                    math.sin(tl * 1.02 + 1.2) * sw - 0.52 * burn_k,
                                     -math.pi / 2)
-    seated = 1.0 - sstep(-30.0, -27.0, tl)
+    seated = 1.0 - sstep(-38.5, -36.5, tl)
     visor_angle = -1.65 * sstep(1.5, 4.0, tl)
     pose_gagarin(land_gag_rig, tl, seated=seated, visor=visor_angle, motion=0.55 + 0.45 * air)
-    land_gag_root.hide_render = False
 
-    # ---- Gagarin main canopy ----
+    # ---- Gagarin main canopy (opens at seat separation tl = -38.5) ----
     def canopy_state(c, grp, riser, heap, lean=(0.0, 0.0), swing=(0.0, 0.0),
                      yaw_c=0.6, scale=1.0):
         cLow = c ** 0.55
@@ -1893,18 +2084,25 @@ def pose_landing(tl, cam_):
             grp['draped'] = False
         lines.hide_render = c > 0.06
 
+    def _show_canopy(grp, vis):
+        grp['root'].hide_render = not vis
+        grp['dome'].hide_render = not vis
+        grp['lines'].hide_render = not vis
+
+    main_open = sstep(-38.5, -36.5, tl)
     gc = sstep(0.0, 1.4, tl) if tl > 0 else 0.0
     rc = sstep(0.1, 1.5, tl) if tl > 0.1 else 0.0
-    riser_m = gp + Vector((0, 0, 1.48))
-    heap_m = Vector((GAG_X - 4.8, 0.8, GZ + 0.055))
-    canopy_state(gc, LAND_MAIN, riser_m, heap_m,
-                 lean=(0.0, 0.0),
-                 swing=(math.sin(tl * 1.05 + 0.4) * 0.035 * air, math.sin(tl * 1.12 + 2.0) * 0.05 * air),
-                 yaw_c=0.65)
-    LAND_MAIN['root'].hide_render = False
+    _show_canopy(LAND_MAIN, main_open > 0.01)
+    if main_open > 0.01:
+        riser_m = gp + Vector((0, 0, 1.48))
+        heap_m = Vector((GAG_X - 4.8, 0.8, GZ + 0.055))
+        canopy_state(gc, LAND_MAIN, riser_m, heap_m,
+                     lean=(0.0, 0.0),
+                     swing=(math.sin(tl * 1.05 + 0.4) * 0.035 * air, math.sin(tl * 1.12 + 2.0) * 0.05 * air),
+                     yaw_c=0.65, scale=main_open)
     # ---- reserve canopy ----
-    resk = sstep(-36.0, -33.0, tl)
-    LAND_RES['root'].hide_render = resk <= 0.01
+    resk = sstep(-35.5, -32.5, tl)
+    _show_canopy(LAND_RES, resk > 0.01)
     if resk > 0.01:
         riser_r = gp + Vector((0, 0, 1.42))
         heap_r = Vector((GAG_X + 1.6, -3.6, GZ + 0.05))
@@ -1913,43 +2111,92 @@ def pose_landing(tl, cam_):
                      swing=(math.sin(tl * 0.85 + 2.1) * 0.03 * air, 0.0),
                      yaw_c=1.25, scale=resk)
 
-    # ---- capsule (SA) ----
-    ch = cap_h(tl)
-    sa_root.location = (0, 0, GZ + 1.12 + ch)
-    tlc = tl + 12.0          # seconds since SA touchdown
-    tip = sstep(0.4, 1.8, tlc) if tlc > 0 else 0.0
-    sa_root.rotation_mode = 'XYZ'
-    sa_root.rotation_euler = (-1.12 * tip, 0.15 * tip, 0.25 * tip)
+    # ---- capsule white canopy (opens AFTER ejection, at ~2.5 km: tl = -37.0..-34.5) ----
     bpy.context.view_layer.update()
-    # white canopy
+    sa_chute_open = sstep(-37.0, -34.5, tl)
     cc = sstep(0.0, 1.8, tlc) if tlc > 0 else 0.0
-    riser_sa = Vector((0, 0, GZ + 1.12 + ch + 1.15))
-    heap_sa = Vector((-10.5, -7.5, GZ + 0.06))
-    canopy_state(cc, LAND_SA, riser_sa, heap_sa,
-                 lean=(math.sin(tl * 0.6) * 0.02, 0.04 + math.sin(tl * 0.5 + 1) * 0.03),
-                 swing=(0.0, 0.0), yaw_c=0.8)
-    LAND_SA['root'].hide_render = False
+    _show_canopy(LAND_SA, sa_chute_open > 0.01)
+    if sa_chute_open > 0.01:
+        riser_sa = Vector((0, 0, GZ + 1.12 + ch + 1.15))
+        heap_sa = Vector((-10.5, -7.5, GZ + 0.06))
+        canopy_state(cc, LAND_SA, riser_sa, heap_sa,
+                     lean=(math.sin(tl * 0.6) * 0.02, 0.04 + math.sin(tl * 0.5 + 1) * 0.03),
+                     swing=(0.0, 0.0), yaw_c=0.8, scale=sa_chute_open)
 
-    # ---- ejection seat + drogue ----
-    tse = tl + 30.0          # seat release at tl = -30
-    if tl < -26.0:
+    # ---- ejection seat + twin solid-rocket plumes + drogue ----
+    tse = tl - (-38.5)       # seat release at tl = -38.5
+    if 0.0 < t_ej and tl < -34.0:
         seat_root.hide_render = False
+        for ch_o in seat_root.children:
+            if ch_o not in seat_flames and ch_o != seat_drogue['root']:
+                ch_o.hide_render = False
         seat_root.rotation_mode = 'XYZ'
-        seat_root.rotation_euler = (0.0, 0.0, -math.pi / 2)
-        if tse <= 0:
-            seat_root.location = gp + Vector((0.35, 0, 0.08))
-            seat_drogue['root'].hide_render = False
-            seat_drogue['root'].location = gp + Vector((0.35, 0, 2.15))
-            seat_drogue['root'].rotation_euler = (0, 0.06 * math.sin(tl * 2), 0)
-            seat_drogue['root'].scale = (1, 1, 1)
+        if tse <= 0.0:
+            seat_root.location = gp + Vector((-0.02, 0.0, 0.04))
+            seat_root.rotation_euler = land_gag_root.rotation_euler
+            # Twin solid-fuel rocket flames blazing during ejection launch (t_ej = 0..2.3 s)
+            for idx, sf in enumerate(seat_flames):
+                sf.hide_render = burn_k <= 0.02
+                if burn_k > 0.02:
+                    fl = (0.88 + 0.22 * math.sin(tl * 37.0 + idx * 1.7)) * burn_k
+                    sf.scale = (0.24 * fl, 0.24 * fl, 1.85 * fl)
+            # Seat stabilizing drogue deploys right as rocket burns out
+            drog_k = sstep(1.8, 2.8, t_ej)
+            _show_canopy(seat_drogue, drog_k > 0.02)
+            if drog_k > 0.02:
+                seat_drogue['root'].location = (0.0, 0.25, 2.05)
+                seat_drogue['root'].rotation_euler = (0.0, 0.08 * math.sin(tl * 2.2), 0.0)
+                seat_drogue['root'].scale = (drog_k, drog_k, drog_k)
         else:
-            fall = 22 * tse + 9 * tse * tse
-            seat_root.location = gp + Vector((0.35 + 3.0 * tse, 0.0, 0.08 - fall))
-            seat_root.rotation_euler = (0.7 * tse, 0.4 * tse, -math.pi / 2)
-            seat_drogue['root'].hide_render = True
+            for sf in seat_flames:
+                sf.hide_render = True
+            fall = 16.0 * tse + 8.5 * tse * tse
+            seat_root.location = gp + Vector((1.5 * tse, 0.0, 0.04 - fall))
+            seat_root.rotation_euler = (0.9 * tse, 0.6 * tse, -math.pi / 2)
+            _show_canopy(seat_drogue, False)
     else:
         seat_root.hide_render = True
-        seat_drogue['root'].hide_render = True
+        for ch_o in seat_root.children:
+            ch_o.hide_render = True
+        _show_canopy(seat_drogue, False)
+        for sf in seat_flames:
+            sf.hide_render = True
+
+    # ---- pyrotechnic hatch flash & rocket ignition flash + smoke trail ----
+    fl_hatch = (1.0 - sstep(0.0, 0.45, t_hatch)) if t_hatch >= 0.0 else 0.0
+    fl_seat = (1.0 - sstep(0.0, 0.55, t_ej)) if t_ej >= 0.0 else 0.0
+    if fl_hatch > 0.02:
+        place_sprite(eject_flash, cam_, sa_pos + Vector((1.38, -0.25, 0.05)), 2.6 * fl_hatch + 0.6, fl_hatch, tl * 3.0)
+    elif fl_seat > 0.02:
+        place_sprite(eject_flash, cam_, sa_pos + Vector((1.45, -0.25, 0.15)), 3.4 * fl_seat + 0.8, fl_seat, tl * 5.0)
+    else:
+        eject_flash['ob'].hide_render = True
+
+    ej_specs = []
+    if -47.0 < tl < -35.0:
+        rnd_e = random.Random(77)
+        # Hatch pyrotechnic smoke burst at tl = -46.8
+        for i in range(6):
+            ej_specs.append(dict(
+                pos=sa_pos + Vector((1.20, rnd_e.uniform(-0.2, 0.2), rnd_e.uniform(-0.2, 0.2))),
+                vel=Vector((rnd_e.uniform(2.5, 5.5), rnd_e.uniform(-1.5, 1.5), rnd_e.uniform(-0.5, 2.0))),
+                t0=-46.8 + i * 0.03, life=2.2, s0=0.45, s1=2.4, op=0.65,
+                roll=rnd_e.uniform(0, 6.28), fade='in', drag=0.7, em=0.5))
+        # Dense white-grey solid-rocket exhaust trail from tl = -45.3 to -42.8
+        for i in range(24):
+            tb = -45.3 + (i / 24.0) * 2.5
+            uk = sstep(0.0, 3.2, tb - (-45.3))
+            # approximate seat position along launch arc at time tb
+            sa_tb = Vector((0.0, 0.0, GZ + 1.12 + cap_h(tb)))
+            gp_tb = Vector((GAG_X + 14.0 * (clamp((0 - tb) / 46.0, 0, 1) ** 1.1), 0.0, GZ + 0.02 + gag_h(tb)))
+            az_tb = 5.2 * math.sin(math.pi * clamp((tb + 45.3) / 3.8, 0.0, 1.0)) * (1.0 - sstep(2.5, 4.5, tb + 45.3))
+            p_tb = vlerp(sa_tb + Vector((0.85, 0.0, -0.25)), gp_tb, uk) + Vector((0.0, 0.0, az_tb - 0.3))
+            ej_specs.append(dict(
+                pos=p_tb,
+                vel=Vector((rnd_e.uniform(-3.0, -1.2), rnd_e.uniform(-0.8, 0.8), rnd_e.uniform(-3.5, -1.5))),
+                t0=tb, life=3.6, s0=0.55, s1=rnd_e.uniform(2.6, 4.0), op=0.78,
+                roll=rnd_e.uniform(0, 6.28), fade='in', drag=0.6, em=0.4))
+    eval_puffs(POOL_EJECT, ej_specs, tl, cam_)
 
     # ---- dust ----
     specs = []
@@ -2084,6 +2331,8 @@ def reset_space():
     retro_flame.hide_render = True
     plasma_shell.hide_render = True
     plasma_shell2.hide_render = True
+    plasma_light.hide_render = True
+    plasma_light.data.energy = 0.0
     SP_SUNSPR['ob'].hide_render = True
     REENTRY_GLOW['ob'].hide_render = True
     space_root.location = (0, 0, 0)
@@ -2186,36 +2435,50 @@ def shot_space(which, ts, dur, cam_):
         eval_puffs(POOL_PLASMA, [], ts, cam_)
         eval_puffs(POOL_ICE, [], ts, cam_)
     elif which == 'reentry':
+        # Keep Vostok_SA 100% visible throughout re-entry inside the wrapped bow-shock plasma!
         hide_except(('Vostok_SA',))
-        for nm, ob in SPT.items():
-            if nm.startswith('Vostok_SA'):
-                ob.hide_render = ts > 1.5
-        space_root.rotation_euler = (0.25 + 0.15 * math.sin(ts * 0.6), 0.55 + 0.5 * sstep(0, 1, u), 0.12)
-        place_earth(drop=70, x=40, y=30, spin=0.8 + ts * 0.22, tilt=0.30)
+        space_root.rotation_euler = (0.30 + 0.08 * math.sin(ts * 0.6), 0.78 + 0.25 * sstep(0, 1, u), 0.15)
+        place_earth(drop=72, x=40, y=30, spin=0.8 + ts * 0.22, tilt=0.30)
         bpy.context.view_layer.update()
-        cp = space_root.matrix_world @ Vector((0, 0, CAP_Z))
-        wob = Vector((0.2 * math.sin(ts * 7.3), 0.15 * math.sin(ts * 5.9 + 1), 0.12 * math.cos(ts * 6.7)))
-        cam_pose(cp + A(-9.5 + 1.2 * math.sin(ts * 0.8), 3.2 + 0.8 * math.sin(ts * 1.1), 12.5 + 2.5 * u) + wob * 1.5,
-                 cp + wob * 0.5, lens=42)
+        # SA sphere center sits ~1.12 m above the SA/PA interface (CAP_Z)
+        sa_center = space_root.matrix_world @ Vector((0, 0, CAP_Z + 1.12))
         lead = (space_root.matrix_world.to_3x3() @ Vector((0, 0, -1))).normalized()
+        wob = Vector((0.12 * math.sin(ts * 7.3), 0.10 * math.sin(ts * 5.9 + 1), 0.08 * math.cos(ts * 6.7)))
+        # Dramatic 3/4 side-front angle showing the glowing bow-shock wrapped around the charred SA
+        cam_pose(sa_center + A(-8.6 + 1.0 * math.sin(ts * 0.5), 5.8 + 0.6 * u, 3.8 - 0.8 * u) + wob,
+                 sa_center - lead * 1.1 + wob * 0.4, lens=38)
+        q_pl = lead.to_track_quat('-Z', 'Y')
+        flick = 1.0 + 0.035 * math.sin(ts * 19.0) * math.sin(ts * 11.3)
         pl = plasma_shell
         pl.hide_render = False
-        pl.location = cp + lead * 0.55
-        sc = 0.66 + 0.05 * math.sin(ts * 17) * math.sin(ts * 9.3)
-        pl.scale = (sc, sc, sc)
+        pl.location = sa_center
+        pl.rotation_mode = 'QUATERNION'
+        pl.rotation_quaternion = q_pl
+        pl.scale = (flick, flick, 1.0 + 0.04 * math.sin(ts * 15.0))
         pl2 = plasma_shell2
         pl2.hide_render = False
-        pl2.location = cp + lead * 1.05
-        pl2.scale = (0.48 + 0.04 * math.sin(ts * 23), 0.48, 0.48 + 0.04 * math.cos(ts * 19))
-        place_sprite(REENTRY_GLOW, cam_, cp + lead * 0.40, 6.0 + 0.45 * math.sin(ts * 21), 0.96, ts * 0.8)
+        pl2.location = sa_center
+        pl2.rotation_mode = 'QUATERNION'
+        pl2.rotation_quaternion = q_pl
+        pl2.scale = (1.0 + 0.05 * math.sin(ts * 21.0), 1.0 + 0.05 * math.cos(ts * 17.0), 1.06)
+        # Animate hypersonic plasma flow streaks from nose (-Z) to tail (+Z)
+        for pm, spd in ((plasma_mat, 9.5), (plasma_mat2, 13.0)):
+            flow = pm.node_tree.nodes.get('PlasmaFlow')
+            if flow:
+                flow.inputs['Location'].default_value = (0.0, 0.0, -ts * spd)
+        # Warm fiery plasma light illuminating the charred capsule's leading heat shield
+        plasma_light.hide_render = False
+        plasma_light.location = sa_center + lead * 1.45
+        plasma_light.data.energy = 1600.0 * flick
         rnd = random.Random(404)
         specs = []
-        for i in range(30):
-            tb = (i / 30.0) * dur * 0.8
-            v = lead * -1.0 * 22.0 * rnd.uniform(0.6, 1.2) + Vector((rnd.uniform(-3, 3), rnd.uniform(-3, 3), rnd.uniform(-2, 2)))
-            specs.append(dict(pos=cp + lead * 1.4, vel=v, t0=tb, life=1.2 + rnd.uniform(0.4, 1.0),
-                              s0=0.7, s1=rnd.uniform(2.8, 4.6), op=0.85, roll=rnd.uniform(0, 6.28),
-                              fade='in', drag=0.35, em=5.0))
+        for i in range(36):
+            tb = (i / 36.0) * dur * 0.85
+            v = lead * -1.0 * 24.0 * rnd.uniform(0.7, 1.25) + Vector((rnd.uniform(-1.8, 1.8), rnd.uniform(-1.8, 1.8), rnd.uniform(-1.5, 1.5)))
+            specs.append(dict(pos=sa_center - lead * 1.5 + Vector((rnd.uniform(-0.7, 0.7), rnd.uniform(-0.7, 0.7), rnd.uniform(-0.7, 0.7))),
+                              vel=v, t0=tb, life=0.9 + rnd.uniform(0.3, 0.7),
+                              s0=0.55, s1=rnd.uniform(2.2, 3.8), op=0.68, roll=rnd.uniform(0, 6.28),
+                              fade='in', drag=0.25, em=4.5))
         eval_puffs(POOL_PLASMA, specs, ts, cam_)
         eval_puffs(POOL_ICE, [], ts, cam_)
     elif which == 'sunrise':
@@ -2273,10 +2536,9 @@ def place_yuri(head_x, head_y, yaw_deg, seat=True):
     yuri_root.rotation_euler = (0, 0, math.radians(yaw_deg))
     _seat_show(seat)
     if seat:
-        # seat shares Yuri's facing, set a little behind his back
+        # seat shares Yuri's facing with built-in clearance behind helmet & pack
         rad = math.radians(yaw_deg)
-        back = Vector((math.sin(rad), -math.cos(rad), 0))   # his front dir
-        INT_SEAT.location = (head_x - back.x * 0.02, head_y - back.y * 0.02, 0.0)
+        INT_SEAT.location = (head_x, head_y, 0.0)
         INT_SEAT.rotation_mode = 'XYZ'
         INT_SEAT.rotation_euler = (0, 0, rad)
 
@@ -2286,10 +2548,16 @@ def shot_interior(which, ts, dur, cam_):
     scene.world = world_int
     reset_interior()
     visor_angle = -1.65
-    if which == 'win_brace':
+    look_dir = (0.0, 0.0)
+    if which == 'win_over':
+        look_dir = (0.22, 0.04)     # turning head toward porthole to gaze at Earth
+    elif which == 'win_outside':
+        look_dir = (0.0, 0.03)      # looking out the porthole
+    elif which == 'win_brace':
         visor_angle = lerp(-1.65, 0.0, sstep(1.2, 3.0, ts))
+        look_dir = (-0.12, -0.05)   # glancing toward instruments, then bracing
     pose_gagarin(int_gag_rig, ts + (0.0 if which == 'win_over' else 13.0),
-                 seated=1.0, visor=visor_angle, motion=1.0)
+                 seated=1.0, visor=visor_angle, motion=1.0, look=look_dir)
     u = clamp(ts / dur)
     P = Vector((PX, WALL_Y, PZ))
     if which == 'win_over':
@@ -2378,10 +2646,22 @@ def shot_landing(which, ts, dur, cam_):
     sun_land.data.energy = 5.6
     u = clamp(ts / dur)
     if which == 'ejection':
-        tl = -42.0 + ts * 1.06
+        # Full 7 km ejection sequence: hatch blow (-46.8), rocket seat launch (-45.3),
+        # seat separation & orange main canopy (-38.5), SA white canopy (-37.0)
+        tl = -48.5 + ts * 1.15
         gp, gh = pose_landing(tl, cam_)
-        pos = Vector((gp.x - 9.6 - 0.8 * u, gp.y - 25.5 + 4.0 * u, gp.z + 3.4 + 1.2 * u))
-        cam_pose(pos, Vector((gp.x - 7.8, gp.y, gp.z + 5.2)), lens=25)
+        sa_p = Vector((0.0, 0.0, GZ + 1.12 + cap_h(tl)))
+        track_k = sstep(-45.5, -43.5, tl)
+        pull = sstep(-44.0, -35.5, tl)
+        # Keep BOTH the open-hatched SA and Yuri rocketing out with twin plumes dead-center!
+        pos_close = sa_p + Vector((4.8, -14.2, 2.8))
+        tgt_hatch = sa_p + Vector((2.2, 0.0, 0.5))
+        tgt_rocket = vlerp(sa_p, gp, 0.58) + Vector((0.0, 0.0, 0.9))
+        tgt_close = vlerp(tgt_hatch, tgt_rocket, track_k)
+        pos_wide = Vector((gp.x - 8.5, gp.y - 26.5, gp.z + 3.8))
+        tgt_wide = Vector((lerp(sa_p.x, gp.x, 0.55), gp.y, lerp(sa_p.z, gp.z, 0.5) + 3.2))
+        cam_pose(vlerp(pos_close, pos_wide, pull), vlerp(tgt_close, tgt_wide, pull),
+                 lens=lerp(34.0, 26.0, pull))
     elif which == 'descent':
         tl = -17.0 + ts
         gp, gh = pose_landing(tl, cam_)
